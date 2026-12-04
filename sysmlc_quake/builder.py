@@ -22,7 +22,8 @@ from sysmlc.codegen.structured import (
     types_module_name,
 )
 from sysmlc.errors import UnsupportedConstructError
-from sysmlc.semantics.statemachine import actions, transitions
+from sysmlc.semantics import calculations
+from sysmlc.semantics.statemachine import action_calls, transitions
 from sysmlc.semantics.statemachine.driver import StateMachineDriver
 from sysmlc.semantics.statemachine.facts import (
     AfterTrigger,
@@ -39,7 +40,11 @@ from sysmlc.semantics.statemachine.facts import (
     WhenTrigger,
 )
 from sysmlc.semantics.statemachine.signals import SignalCatalog
-from sysmlc.sysml.queries import resolve, structured_fields
+from sysmlc.sysml.queries import (
+    effective_value_relationship,
+    resolve,
+    structured_fields,
+)
 
 from sysmlc_quake.artifacts import (
     QuakeInvariant,
@@ -147,7 +152,7 @@ class SismicBuilder:
       event, reads as a namespace of its raw ``event.data``; a raw
       ``Event(..., delay=...)`` deliberately keeps that ``delay`` entry
       there, while Sismic's ``name`` attribute never appears;
-    - the capability rejections: non-inline ``do`` bodies, unstable
+    - the capability rejections: suspending ``do`` bodies, unstable
       self-loops, and model names starting with ``_``.
 
     Sismic's ``Statechart.preamble`` is read-only after construction, so facts
@@ -180,6 +185,8 @@ class SismicBuilder:
             needs=self._needs, part_system_mode=part_system_mode
         )
         self._preamble: list[str] = []
+        self._uses_calculated_time = False
+        self._activation_values: dict[str, list[str]] = {}
         self._seen_attrs: dict[str, str] = {}
         self._constraints: list[ConstraintFact] = []
         self._invariants: list[QuakeInvariant] = []
@@ -193,10 +200,23 @@ class SismicBuilder:
         self._completion_flags_by_source: dict[str, str] = {}
         self._entry_choice_by_source: dict[str, str] = {}
         self._entry_guards: dict[int, str] = {}
+        self._action_block = 0
         self._names = NameRegistry(_generated_name)
+        self._names.reserve(*self.external_calculations)
+        self._finite_symbol = self._names.assign(
+            "calc:finite", "_sysmlc_isfinite"
+        )
+        self._factory_symbol = self._names.assign(
+            "calc:factory", "_sysmlc_calculations"
+        )
+
+    @property
+    def external_calculations(self) -> frozenset[str]:
+        """Names resolved to a selected external implementation."""
+        return self._codegen.external_calculations
 
     def bind_attribute(self, binding: AttributeBinding) -> None:
-        """Seed an attribute into sismic's flat preamble namespace.
+        """Initialize an attribute in the preamble or on state entry.
 
         Raises:
             UnsupportedConstructError: If two attributes in different scopes
@@ -224,7 +244,21 @@ class SismicBuilder:
         rendered = self._render_value(binding.value)
         if rendered is None:
             return
-        self._preamble.append(f"{binding.name} = {rendered}")
+        assignment = f"{binding.name} = {rendered}"
+        relationship = (
+            effective_value_relationship(binding.feature)
+            if binding.scope and binding.feature is not None
+            else None
+        )
+        if binding.scope and (
+            binding.initialize_on_activation
+            or (relationship is not None and relationship.is_initial)
+        ):
+            self._activation_values.setdefault(binding.scope, []).append(
+                assignment
+            )
+        else:
+            self._preamble.append(assignment)
 
     def bind_constraint(self, fact: ConstraintFact) -> None:
         """Buffer an asserted constraint for sismic invariant emission."""
@@ -384,8 +418,22 @@ class SismicBuilder:
     def _preamble_import_lines(self) -> list[str]:
         """Return import lines before seeded context variables."""
         lines = math_import_lines()
+        if self._uses_calculated_time:
+            lines.append(f"from math import isfinite as {self._finite_symbol}")
         lines.extend(self._needs.types_import_lines())
         lines.extend(self._needs.external_import_lines())
+        helpers = self._needs.calculations.values()
+        if helpers:
+            # Sismic executes with separate globals and locals. A factory
+            # closes over the imports and other helpers in this machine.
+            imports = lines.copy()
+            lines.append(f"def {self._factory_symbol}():")
+            for block in [*imports, *(h.source for h in helpers)]:
+                lines.extend("    " + line for line in block.splitlines())
+            names = ", ".join(h.symbol for h in helpers)
+            lines.extend(
+                [f"    return {names},", f"{names}, = {self._factory_symbol}()"]
+            )
         return lines
 
     def _reads_payload(self) -> bool:
@@ -422,7 +470,7 @@ class SismicBuilder:
         # once, keyed by its qualified name.
         seen: set[str] = set()
         for slot in slots:
-            for action in actions.inline_actions(slot):
+            for action in action_calls.executable_actions(slot):
                 if not isinstance(action, syside.SendActionUsage):
                     continue
                 definition = constructed_payload_definition(action)
@@ -493,11 +541,12 @@ class SismicBuilder:
         ordinal = per_source_ordinal.get(source, 0) + 1
         per_source_ordinal[source] = ordinal
         counter = self._names.assign(f"counter:{source}", f"_n_{source}")
-        delay = (
-            self._render_value(trigger.duration)
+        value = (
+            trigger.duration
             if isinstance(trigger, AfterTrigger)
-            else self._render_value(trigger.instant)
+            else trigger.instant
         )
+        delay = self._render_value(value)
         assert delay is not None
         event_name = self._names.assign(
             f"tick:{source}:{ordinal}", f"_tick_{source}_t{ordinal}"
@@ -507,6 +556,24 @@ class SismicBuilder:
         )
         if ordinal == 1:
             self._declare_armed(source, counter, "0", f"{counter} + 1")
+        if isinstance(
+            value, syside.Expression
+        ) and calculations.calls_calculation(value, self.external_calculations):
+            self._uses_calculated_time = True
+            sample_name = self._names.assign(
+                f"time:{source}:{ordinal}", f"_time_{source}_{ordinal}"
+            )
+            valid_time_expr = f"{self._finite_symbol}({sample_name})"
+            if isinstance(trigger, AfterTrigger):
+                valid_time_expr += f" and {sample_name} >= 0"
+            self._arming_by_source[source].extend(
+                [
+                    f"{sample_name} = {delay}",
+                    f"if not ({valid_time_expr}):",
+                    "    raise ValueError('invalid calculated time trigger')",
+                ]
+            )
+            delay = sample_name
         # The time-trigger event self-describes which state and counter its
         # guard checks, so a runner can drop events the guard would ignore.
         stamp = f"{TICK_METADATA_KEY}=({source!r}, {counter!r})"
@@ -655,13 +722,11 @@ class SismicBuilder:
 
     def _on_entry(self, state: StateFact) -> str | None:
         entry = self._statements(state.entry_action)
-        do = None
-        if state.do_action is not None:
-            actions.require_inline_one_shot(state.do_action)
-            do = self._statements(state.do_action)
+        do = self._statements(state.do_action)
         # Armed last: durations must see the values entry/do just assigned.
         arming = "\n".join(self._arming_by_source.get(state.name, []))
-        parts = [part for part in (entry, do, arming) if part]
+        initial = self._activation_values.get(state.name, [])
+        parts = [part for part in (*initial, entry, do, arming) if part]
         return "\n".join(parts) or None
 
     def _statements(
@@ -670,12 +735,23 @@ class SismicBuilder:
         codegen: SismicCodeGen | None = None,
     ) -> str | None:
         generator = self._codegen if codegen is None else codegen
-        rendered = join_statements(
-            [
-                generator.render_action(candidate)
-                for candidate in actions.inline_actions(action)
-            ]
-        )
+        self._action_block += 1
+        lines = []
+        locals_used: dict[str, None] = {}
+        for step in action_calls.action_steps(
+            action, f"_sysmlc_call_{self._action_block}_"
+        ):
+            gen = generator.for_action_step(step)
+            op = step.operation
+            if isinstance(op, action_calls.Write):
+                lines.append(gen.render_action_write(op))
+                if isinstance(op.target, action_calls.Local):
+                    locals_used[op.target.name] = None
+            else:
+                lines.append(gen.render_action(op))
+        if locals_used:
+            lines.append("del " + ", ".join(locals_used))
+        rendered = join_statements(lines)
         return rendered or None
 
     def _emit_constraints(self, statechart: Statechart) -> None:

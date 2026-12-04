@@ -111,3 +111,34 @@ def test_python_symbol_ambiguity_fails_before_generating_imports(
             build_statechart(
                 load_model(SM15_DIR), "SM15::Ramp", external=ordered
             )
+
+
+def test_explicit_artifact_overrides_a_native_body_at_each_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sismic.clock import SimulatedClock
+    from sismic.interpreter import Interpreter
+
+    path = tmp_path / "native_override.py"
+    path.write_text(
+        "def affine(x): return 999\ndef digits(x,y): return 100*x+y\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    chart = build_statechart(
+        load_model(SM_EXAMPLES_DIR / "native-calculations"),
+        "NativeCalculations::Backed",
+        external=[ForeignArtifact(path, "python")],
+    )
+    clock = SimulatedClock()
+    interpreter = Interpreter(chart, clock=clock)
+    interpreter.execute()
+    assert interpreter.context["supplied"] == 999
+    assert interpreter.context["nested"] == 999
+    assert interpreter.context["projected"] == 999
+    assert interpreter.context["associated"] == 702
+    clock.time = 998
+    interpreter.execute()
+    assert "waiting" in interpreter.configuration
+    clock.time = 999
+    interpreter.execute()
+    assert "passed" in interpreter.configuration

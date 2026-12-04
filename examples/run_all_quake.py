@@ -76,6 +76,10 @@ class ExpectedFailure:
 
 # Keyed by target label: <corpus>/<model folder>::<element leaf name>.
 EXPECTED_FAILURES: dict[str, ExpectedFailure] = {
+    "sm-examples/native-calculations::Checked": ExpectedFailure(
+        stages=("run",),
+        reason="the assertion belowLimit fails after x changes from 7 to 8",
+    ),
     "showcase/furuta-pendulum/nondeterministic::furutaSystem": ExpectedFailure(
         stages=("run",),
         reason=(

@@ -42,14 +42,15 @@ imports and the leaf-entry selection variables explained in Section 3.3.
 | `accept after` (time)                                                | **Done**              | one-shot delayed `_tick_*` event armed on entry; composes with `if` guards and self-loops                                                                                                                           |
 | `accept at` (time)                                                   | **Done**              | one-shot delayed `_tick_*` event using `_d_* = instant - time`; past instants do not fire                                                                                                                           |
 | `accept when` (change)                                               | UNFEASIBLE            | UNFEASIBLE as an exact change event, but it still builds and runs as an approximation: an armed flag plus consumer transition, sampled once per macro step (Section 7)                                              |
-| `entry`/`exit` actions                                               | Done, to refine       | inline bodies supported; referenced or typed wrappers rejected                                                                                                                                                      |
+| `entry`/`exit` actions                                               | Done, to refine       | inline and reusable finite bodies supported                                                                                                                                                                         |
 | `do` action (terminating body)                                       | **Done**              | ongoing bodies (`accept`, loops) rejected (Section 7)                                                                                                                                                               |
-| transition effect → `action`                                         | Done, to refine       | inline bodies supported; referenced or typed wrappers rejected                                                                                                                                                      |
+| transition effect → `action`                                         | Done, to refine       | inline and reusable finite bodies supported                                                                                                                                                                         |
 | `send` → `send(...)`                                                 | **Done**              | `to <own port>` raises an internal event; a standalone `via` send is dropped with a warning (no connection); other `to` receivers rejected                                                                          |
 | library function calls                                               | **Done**              | `NumericalFunctions::{abs,max,min}` and `TrigFunctions::{sin,cos,tan}` in expression positions                                                                                                                      |
+| native scalar calculations | **Done** | Helpers use current arguments and resolve named result projections in their owning activation (Section 4.6). |
 | external `calc def` calls via `--python`                             | **Done**              | state definitions and part systems, on build and run; build copies the Python module beside each generated artifact group                                                                                           |
 | enum literals → generated `Enum` / projected values                  | **Done**              | a plain literal is a member of a generated `Enum` class; a valued literal emits its declared value; structured enumerations rejected                                                                                |
-| referenced / performed actions                                       | Feasible, not covered | referenced or typed entry/exit/do/effect wrappers are rejected, including wrappers with local statements                                                                                                            |
+| referenced / performed actions                                       | Finite scalar subset  | Direct references, typed action usages and nested performances expand at their execution sites (Section 4.2).                                                                                                       |
 | `assert constraint` in a state                                       | **Done**              | asserted constraint usages become sismic `invariants`, checked while the state is active                                                                                                                            |
 | `assert constraint` on a transition                                  | Feasible, not covered | rejected today; maps to sismic `Transition.invariants`, checked around the firing (Section 6)                                                                                                                       |
 | exhibit / entry point                                                | Feasible, not covered | selecting an exhibited state usage as the build element; `-e` on an exhibit (`PartMulti::Rig::plant`) fails with "state definition ... not found"; part systems already resolve each part def's exhibit (Section 5) |
@@ -567,14 +568,16 @@ Note that **bound** and **constant** constrain different axes: `=` ties the valu
 to an *expression*, `constant` ties the value
 across *time*. With a literal the two coincide.
 
-**The generator** emits one `preamble` line `name = value` per admitted
-attribute. Initial values (`:=`) remain mutable. Bound values (`=`) pass
+The generator initializes root attributes in the preamble. Each entry to a
+state initializes its local `:=` attributes before the state's entry action.
+A calculation therefore sees its sibling's initial value on every activation.
+Initial values remain mutable. Bound values (`=`) pass
 shared admission checks before rendering: supported forms are Boolean,
 Integer, Rational and String literals, unary numeric signs, symbolic enumeration
 literals, enumeration literals whose projected values satisfy the same literal
-subset, and literal quantities with standard-library units. Other expressions
-are rejected, including calls whose results happen to be mathematically
-constant. An attribute with **no value** emits no line at all.
+subset, and literal quantities with standard-library units. A scalar calculation
+can also supply a bound value when all its dependencies are fixed and Syside
+can evaluate its result. An attribute with **no value** emits no line at all.
 
 ```sysml
 attribute counter : Integer := 0;
@@ -1651,15 +1654,23 @@ statechart:
     - {name: running}
 ```
 
-> **Supported subset:** only inline forms are translated. Referenced or typed
-> `entry` and `exit` wrappers (for example `entry helper;` or
-> `entry action local : Work;`) raise `UnsupportedConstructError` with the phase
-> and offending source node, including wrappers with local statements. These
-> forms are valid SysML; executing their referenced bodies is unsupported.
-> Named and anonymous untyped blocks, shorthand `assign`/`send` and empty
-> action slots remain supported.
+A slot can perform a named action usage (`entry helper;`) or an action
+definition through a typed usage (`entry action work : Compute { in x = n; }`).
+A body can also contain `perform helper;` or a typed `perform action`.
+Quake expands each finite call at the point where the enclosing slot executes.
+Assignments to machine attributes and sends retain the declaring action's
+lexical references.
 
-For inline entry, exit, do and transition-effect bodies, actions without
+Action parameters and locals can also use single-valued enumeration types.
+A bound input (`in x = expr`) reads the caller expression when used.
+An initialized input (`in x := expr`) retains its value from call entry.
+A bound `out` or `inout` shares its caller's writable storage during the
+call. A subsequent statement in the same enclosing body can read the value
+held at completion through the performed usage, for example `work.y`. Initialized attributes in the
+action body are local to each call. Explicitly bound or uninitialized values
+that cannot be supplied by this execution model receive a diagnostic.
+
+For entry, exit, finite do and transition-effect bodies, actions without
 explicit sequencing execute in declaration order. This is a deterministic
 SysMLC convention, not an ordering requirement imposed by SysML declarations.
 A complete explicit unconditional linear sequence of single-occurrence actions
@@ -1756,17 +1767,12 @@ only after the entry action completes:
 on entry: "log = 1\nlog = log + 10"   # entry assign, then do action
 ```
 
-> ⚠️ **Boundary:** only an inline `assign`/`send` body is supported **today**.
-> SysML allows a `do` body to be a genuinely ongoing activity: it can contain
-> an `accept` (the activity pauses until a signal arrives, while the state
-> stays active), a loop (the activity repeats for as long as the state is
-> active), or a reference to another action (a typed perform, or the
-> `do other;` shorthand). None of those fit a run-once `on entry` string: a
-> one-shot cannot wait, repeat, or perform another action, and emitting it
-> anyway would silently change the model's behavior. The generator therefore
-> **rejects** these shapes fail-loud for now. Support is planned: an ongoing
-> activity needs a different encoding (expressed as chart structure, e.g.
-> internal transitions reacting to events, rather than a bigger entry string).
+A finite `do` runs once per state activation, after entry. Waiting for a
+signal or time requires a resumable activity that can be cancelled on exit.
+The compiler diagnoses waits, recursive calls, loops, fork/join and calls
+with multiple occurrences. Cross-instance performance chains and combining
+a referenced or typed body with additional site-local statements also
+receive diagnostics.
 
 ### 4.4 transition effect (`do action ... then`) → `{action: ...}`
 
@@ -1813,10 +1819,9 @@ statechart:
 transition `action`, then `target on entry` (the `sm07-firing-order` example
 exercises exactly this order).
 
-> **Supported subset:** referenced or typed effects (`do helper` or
-> `do action local : Work`) raise `UnsupportedConstructError` identifying the
-> transition effect and its source node, including wrappers with local
-> statements. Inline effects remain supported as for entry and exit actions.
+A referenced or typed transition effect runs between source exit and target
+entry. The `reusable-actions` example records these phases as 2, 3 and 4,
+then consumes the effect's signal in the target state.
 
 ### 4.5 `send new Sig(args) [to port | via port]` → `send("Sig", _sysmlc_payload=_sysmlc_new_Sig(kwargs))`
 
@@ -1911,11 +1916,25 @@ so it matches by type and ignores the payload.
 
 ### 4.6 function calls in expressions
 
-*Corpus: `sm14-call-effect`, `sm15-external`*
+*Corpus: `native-calculations`, `sm14-call-effect`, `sm15-external`*
 
-Function calls are supported only in expression positions: guards and
-assignment right-hand sides. They are not standalone actions; a `calc def` call
-must appear inside an expression such as `assign x := f(x)`.
+A scalar `calc def` can be called in guards, entry, exit, finite do actions,
+transition effects, change conditions, assertions, scalar and supported quantity
+initializers, and relative or absolute time expressions. Each invocation receives
+the current argument values. A time trigger samples them at arming after entry
+actions. An initial value (`:=`) samples when its owner activates. A persistent
+equality (`=`, including an applicable `default =`) requires a proven constant.
+
+Both `return y : Integer = expression;` and `return y : Integer; expression`
+supply the result. The compiler resolves positional and named inputs against
+their declared parameters. Bodies can use value-bound locals, conditional
+expressions, and nested calls. A declarative `calc current : F { in x = n; }`
+exposes its named return `current.y` in the owning activation. The bare name
+`current` denotes the calculation occurrence. Ratio quantities use SI values in
+the interpreter. Sequences, additional outputs and action steps inside a
+calculation are outside this scalar profile. Runtime recursion requires a
+bounded execution contract and is rejected. Closed recursive expressions can
+still be evaluated by Syside when a constant is required.
 
 The shared Python expression renderer whitelists these standard-library calls:
 
@@ -2011,9 +2030,10 @@ they can instead make the support module importable (for example by adding its
 parent directory to `sys.path`); the generated companion is installed before
 sismic evaluates the preamble.
 
-> ⚠️ **Boundary:** a `calc def` whose simple name is absent from the supplied
-> `--python` module fails loud, naming both the function and the module. Without
-> `--python`, unsupported functions fail as unsupported function calls.
+A matching explicit Python artifact takes precedence over a SysML body in every
+expression context, including initializers and timers. This preserves the
+implementation selected by existing builds. A bodyless declaration still needs
+a matching backing function.
 
 ### 4.7 `assert constraint` in a state → invariant
 
@@ -2262,15 +2282,14 @@ target, a `ValueError`/`UnsupportedConstructError` from the shared driver).
 Each needs a change in `sysmlc-core`, whose state-machine walk is shared with
 the other backends; quake cannot implement them alone.
 
-| Construct                                                                          | Intended mapping                                                                                                                                                                                          | Core change                                                                                                                                                                                          |
-| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| standalone `first A then B;` succession                                            | an eventless transition `A -> B`; `first A if g then B` gives it the guard; included in declaration order                                                                                                 | `semantics/statemachine/driver.py` `_walk_transitions` and `transitions.container_transitions` yield only `TransitionUsage`; also take owned `SuccessionAsUsage` whose source is not `start`/`entry` |
-| `assert constraint` in a transition body                                           | sismic `Transition.invariants` (a `ContractMixin`: checked before the action and again after it); attached to the real transition only, not to the extra consumer transitions of time and change triggers | `semantics/statemachine/constraints.py` `iter_scope_constraints` walks states only; `ConstraintFact` (`facts.py`) needs a transition reference                                                       |
-| referenced / performed actions (`entry helper;`, `do helper`, perform in any slot) | expanded inline at the use site with parameter substitution (a preamble `def` cannot assign context variables, since sismic runs actions with the context as locals); recursion rejected                  | `semantics/statemachine/actions.py` `inline_actions` and the `bindings.require_assignable_actions` check in `driver.py`                                                                              |
-| exhibit as entry point                                                             | selecting an `exhibit state` usage resolves to its state definition; none, several, or anonymous exhibits fail loudly                                                                                     | `sysml/queries.py` (the `ExhibitStateUsage` helpers) and the element dispatch in `cli.py`; `semantics/parts/graph.py` already does this for parts                                                    |
-| qualified initial target (`then a.b`)                                              | sismic needs a direct child, so emit a synthetic `_init` basic child plus an eventless transition `_init -> a.b`                                                                                          | `semantics/statemachine/states.py` `resolve_initial` rejects non-direct targets before quake sees them; the driver (`_walk_states`) must pass the qualified path through                             |
-| submachine reuse (`state s1 : Sub;`)                                               | inline expansion of `Sub` under `s1` with `s1::x`-style names; per-instance attribute renaming (the preamble is flat), recursion rejected                                                                 | `semantics/statemachine/states.py` `state_kind` ignores typing; `driver.py` `_walk_states`/`_bind_attributes` must expand typed usages and rename attributes                                         |
-| derived `=` bindings                                                               | snapshot today; track by inline substitution of the bound expression at each use                                                                                                                          | `semantics/statemachine/bindings.py`                                                                                                                                                                 |
+| Construct                                | Intended mapping                                                                                                                                                                                          | Core change                                                                                                                                                                                          |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| standalone `first A then B;` succession  | an eventless transition `A -> B`; `first A if g then B` gives it the guard; included in declaration order                                                                                                 | `semantics/statemachine/driver.py` `_walk_transitions` and `transitions.container_transitions` yield only `TransitionUsage`; also take owned `SuccessionAsUsage` whose source is not `start`/`entry` |
+| `assert constraint` in a transition body | sismic `Transition.invariants` (a `ContractMixin`: checked before the action and again after it); attached to the real transition only, not to the extra consumer transitions of time and change triggers | `semantics/statemachine/constraints.py` `iter_scope_constraints` walks states only; `ConstraintFact` (`facts.py`) needs a transition reference                                                       |
+| exhibit as entry point                   | selecting an `exhibit state` usage resolves to its state definition; none, several, or anonymous exhibits fail loudly                                                                                     | `sysml/queries.py` (the `ExhibitStateUsage` helpers) and the element dispatch in `cli.py`; `semantics/parts/graph.py` already does this for parts                                                    |
+| qualified initial target (`then a.b`)    | sismic needs a direct child, so emit a synthetic `_init` basic child plus an eventless transition `_init -> a.b`                                                                                          | `semantics/statemachine/states.py` `resolve_initial` rejects non-direct targets before quake sees them; the driver (`_walk_states`) must pass the qualified path through                             |
+| submachine reuse (`state s1 : Sub;`)     | inline expansion of `Sub` under `s1` with `s1::x`-style names; per-instance attribute renaming (the preamble is flat), recursion rejected                                                                 | `semantics/statemachine/states.py` `state_kind` ignores typing; `driver.py` `_walk_states`/`_bind_attributes` must expand typed usages and rename attributes                                         |
+| derived `=` bindings                     | snapshot today; track by inline substitution of the bound expression at each use                                                                                                                          | `semantics/statemachine/bindings.py`                                                                                                                                                                 |
 
 ## 7. Stays rejected (UNFEASIBLE or by design)
 
@@ -2281,7 +2300,7 @@ sismic has no faithful equivalent, so they stay rejected by design.
 
 | Construct                                                              | Why                                                                                                                                                                                         |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ongoing `do` bodies (`accept`, loops, event- or time-gated activities) | a sismic action is a run-to-completion Python snippet; nothing can suspend it and resume on a later event. Only inline terminating bodies fuse into `on entry` (4.3)                        |
+| ongoing `do` bodies (`accept`, loops, event- or time-gated activities) | a sismic action is a run-to-completion Python snippet; nothing can suspend it and resume on a later event. Finite terminating bodies fuse into `on entry` (4.3)                             |
 | parallel regions exiting in declaration order                          | sismic's interpreter exits the regions of an orthogonal state in reverse of their entry order (`Xr2, Xr1, Xp`); the order is fixed inside sismic. Rosetta plans declaration-order exits too |
 | a C-only textual representation of a calc def                          | quake executes Python; the error names the cause (only `C` representations found)                                                                                                           |
 | a standalone `via` send with no connection                             | delivered nowhere; warned at build, never an error (rosetta also voids it)                                                                                                                  |

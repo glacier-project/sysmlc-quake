@@ -77,9 +77,6 @@ def test_structured_enum_literal_is_rejected(model: syside.Model) -> None:
 @pytest.mark.parametrize(
     ("machine_qn", "message"),
     [
-        ("Rejections::MachineEntryReference", "`entry` action that references"),
-        ("Rejections::MachineExitReference", "`exit` action that references"),
-        ("Rejections::MachineEffectReference", "effect that references"),
         (
             "Rejections::MachineStandaloneSuccession",
             "standalone `first A then B;` succession",

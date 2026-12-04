@@ -5,6 +5,7 @@ import re
 from typing import TYPE_CHECKING, ClassVar, override
 
 import syside
+from sysmlc.codegen.calculations import CalculationCodeGen, CalculationHelpers
 from sysmlc.codegen.names import NameRegistry
 from sysmlc.codegen.python import (
     ATOM_PRECEDENCE,
@@ -30,6 +31,7 @@ from sysmlc.sysml.queries import feature_value, structured_fields
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from sysmlc.semantics.calculations import Call
     from sysmlc.semantics.statemachine.signals import SignalCatalog
     from sysmlc.sysml.foreign_artifact.base import ForeignArtifact
 
@@ -173,6 +175,7 @@ class QuakeRenderNeeds:
                 calc-def backing, registered on construction.
             catalog: Frozen signal channels and generated definition symbols.
         """
+        self.calculations: CalculationHelpers = {}
         self.catalog = catalog
         self.undeliverable_sends: set[tuple[str, str]] = set()
         self.types_module = types_module
@@ -274,7 +277,7 @@ def _enumeration_is_structured(
     return False
 
 
-class SismicCodeGen(PythonCodeGen):
+class SismicCodeGen(CalculationCodeGen, PythonCodeGen):
     """Python code generator for Sismic statecharts."""
 
     _library_functions: ClassVar[Mapping[str, str]] = (
@@ -313,6 +316,7 @@ class SismicCodeGen(PythonCodeGen):
                 else None
             ),
         )
+        self.bind_calculations(self._needs.calculations)
         self._used_external = self._needs.used_external
         self._part_system_mode = part_system_mode
         self._feature_aliases = tuple(feature_aliases)
@@ -546,7 +550,7 @@ class SismicCodeGen(PythonCodeGen):
         return ".".join(segments)
 
     @override
-    def _emit_invocation(self, expr: syside.InvocationExpression) -> str:
+    def _emit_invocation(self, expr: Call) -> str:
         """Emit a shared library call or backend-specific calc-def call."""
         library_call = self._emit_library_invocation(expr)
         if library_call is not None:
