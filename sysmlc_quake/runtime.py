@@ -325,8 +325,8 @@ class Interpreter(SismicInterpreter):
             head.event, self._eligible_states(head)
         )
         if not head_transitions:
-            # A false-guard head cannot change eligibility or compete with
-            # an enabled alternative. Consume it without scanning its ties.
+            # Decline this disabled arrival in insertion order. Cross-source
+            # ties are not reordered to retry it after another event's effect.
             return self._delivery_steps(head, [])
         self._freeze_arrivals(tag)
         group: list[_Arrival] = []

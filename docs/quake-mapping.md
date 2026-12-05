@@ -51,6 +51,11 @@ a round before every part observes an internally advanced time: the coordinator
 records that continuation, which may resume only at the same clock reading.
 This keeps routing at the sender's execution time without defining new
 cross-part microstep ordering. Direct catch-up is not a system-wide scheduler.
+`until` is an upper bound, not a command to advance an idle system: if no
+scheduled work remains, a coordinated run returns `QUIESCENT` without changing
+the clock. Offer a future host input with `queue_at` or a delayed `Event`
+before running. For example, `queue_at(5, 0, "Go")` followed by a run bounded
+at 5 delivers Go at 5; a bounded run with an empty queue does not move to 5.
 
 During catch-up, observers read `interpreter.time` or `MacroStep.time` for the
 logical execution reading. The caller clock still holds the horizon. Sismic
@@ -78,6 +83,9 @@ The ordering of tied arrivals at different sources is outside this contract.
 It currently follows insertion order, including when internal timers are armed,
 so cross-source interactions must not rely on equal tags alone to establish a
 portable ordering. Specify distinct arrival positions when that order matters.
+Declining a false-guard head in insertion order can also change the result of
+unsupported cross-source ties: a later effect may enable a guard at another
+still-active source, but the already declined occurrence is not retried.
 
 Own-port sends arrive at a later logical position than their sending phase.
 An exit/effect send may arrive with target entry; an entry send arrives after
@@ -88,6 +96,10 @@ own sends within a transition and its initial-child settlement retain execution
 order, including parent/child entry sends. Independent transitions at one tag
 each begin delivery after their own sending phase. This does not
 define a cross-target repeated-send collision policy or a queue-capacity limit.
+An automatic transition at a state's activation starts a separate send sequence.
+An entry send and its immediately following completion-effect send can therefore
+tie at delivery; if both enable the same declaration, the unordered-payload
+diagnostic applies. Ordering across those sequences remains outside this claim.
 
 Declined events are consumed once; stale timers cannot target a new source
 activation. General busy-subtree settlement, queue capacity, repeated-send

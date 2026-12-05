@@ -187,10 +187,12 @@ def run_to_quiescence(
             raise ValueError(
                 "Coordinated execution requires a synchronized clock: "
                 f"{name!r} last executed at {interpreter.time}, "
-                f"but the shared clock is {clock.time}. Advance time with "
+                f"but the shared clock is {clock.time}. Process scheduled "
+                "work with "
                 "run_to_quiescence(until=...) or "
-                "PartSystemCoordinator.run(until=...), not by setting "
-                "the shared clock."
+                "PartSystemCoordinator.run(until=...). Offer future inputs "
+                "with queue_at or a delayed Event before running; do not "
+                "set the shared clock."
             )
     for interpreter in interpreters.values():
         _resume_clocks.pop(interpreter, None)
