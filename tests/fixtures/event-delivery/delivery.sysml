@@ -190,4 +190,51 @@ package Delivery {
             }
         }
     }
+    state def NestedEntrySends {
+        port own;
+        entry; then a;
+        state a;
+        state p {
+            entry send new Go() to own;
+            then c;
+            state c { entry send new Stop() to own; }
+            state d; state e;
+            transition first c accept Stop then d;
+            transition first c accept Go then e;
+        }
+        transition first a accept Ext then p;
+    }
+    state def NestedSameSignal {
+        port own;
+        entry; then a;
+        state a;
+        state p {
+            entry send new Go() to own;
+            then c;
+            state c { entry send new Go() to own; }
+            state e;
+            transition first c accept Go then e;
+        }
+        transition first a accept Ext then p;
+    }
+    state def SharedEventRegions {
+        port own;
+        entry; then p;
+        state p parallel {
+            state left {
+                entry; then a;
+                state a; state b; state c; state d;
+                transition first a accept Ext do send new Go() to own then b;
+                transition first b accept Go then c;
+                transition first b accept Stop then d;
+            }
+            state right {
+                entry; then a;
+                state a; state b; state c; state d;
+                transition first a accept Ext do send new GoR() to own then b;
+                transition first b accept GoR then c;
+                transition first b accept Stop then d;
+            }
+        }
+    }
 }

@@ -15,7 +15,9 @@ comment survives serialization. The preamble rejects stock Sismic execution
 so an exported artifact cannot silently acquire different delivery semantics.
 Artifacts produced before this runtime contract must be regenerated; the Quake
 executor rejects artifacts without the versioned metadata. `logical_tag` and
-`activation_tag(state)` expose diagnostic logical positions.
+`activation_tag(state)` expose diagnostic logical positions. `next_event_time()`
+returns the next scheduled elapsed time without scanning the whole queue;
+`pending_times()` returns the full remaining schedule.
 
 An arrival position is `(elapsed_seconds, microstep)`. Numeric timestamp
 equality alone does not imply a tie. `queue("First", "Second")` offers ordered
@@ -39,6 +41,12 @@ clock is never rewound. Thus a timer at 1 s can enter B before an arrival at
 1.5 s even if the caller first executes at 2 s. Initialization runs at the
 clock reading captured when the interpreter was constructed. Neither path
 requires an epsilon delay for zero-time internal work.
+
+During catch-up, observers read `interpreter.time` or `MacroStep.time` for the
+logical execution reading. The caller clock still holds the horizon. Sismic
+`bind()` and custom listeners that forward events through another interpreter's
+`queue()` use that receiver's caller clock; they do not establish chronological
+cross-interpreter delivery during catch-up.
 
 The target activation of a transition starts one microstep after departure.
 Startup enters the initial configuration at microstep zero. An input may be
@@ -66,8 +74,9 @@ An exit/effect send may arrive with target entry; an entry send arrives after
 that activation position. Payloads are sampled when the send executes. The
 executor records the phase while action code runs, because Sismic can report
 an `event sent` notification after entry even for an effect send. Sequential
-own sends within one execution step retain execution order. Independent steps
-at one tag each begin delivery after their own sending phase. This does not
+own sends within a transition and its initial-child settlement retain execution
+order, including parent/child entry sends. Independent transitions at one tag
+each begin delivery after their own sending phase. This does not
 define a cross-target repeated-send collision policy or a queue-capacity limit.
 
 Declined events are consumed once; stale timers cannot target a new source

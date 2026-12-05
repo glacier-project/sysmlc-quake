@@ -229,7 +229,7 @@ def _next_system_event_time(
         candidate
         for interpreter in interpreters
         if not interpreter.final
-        for candidate in interpreter.pending_times()
-        if candidate > current_time
+        if (candidate := interpreter.next_event_time()) is not None
+        and candidate > current_time
     ]
     return min(candidates) if candidates else None

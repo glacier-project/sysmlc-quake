@@ -315,3 +315,51 @@ def test_catch_up_settles_automatic_work_and_arms_chained_timer(
     assert interpreter.activation_tag("d") == (1.5, 1)
     assert [step.time for step in trace] == [0, 1, 1, 1.5]
     assert interpreter.time == 3
+
+
+@pytest.mark.parametrize("machine", ["NestedEntrySends", "NestedSameSignal"])
+@pytest.mark.parametrize("path", ["artifact", "yaml"])
+def test_parent_and_initial_child_sends_keep_execution_order(
+    model: syside.Model, machine: str, path: str
+) -> None:
+    interpreter, clock = start(model, machine, path)
+    interpreter.queue_at(1, 0, "Ext")
+    run_to_quiescence({"m": interpreter}, clock)
+    assert interpreter.configuration == [machine, "p", "p::e"]
+    assert interpreter.activation_tag("p::e") == (1, 3)
+
+
+@pytest.mark.parametrize("path", ["artifact", "yaml"])
+def test_broadcast_regions_send_at_their_own_delivery_step(
+    model: syside.Model, path: str
+) -> None:
+    interpreter, clock = start(model, "SharedEventRegions", path)
+    interpreter.queue_at(1, 0, "Ext")
+    interpreter.queue_at(1, 1, "Stop")
+    run_to_quiescence({"m": interpreter}, clock)
+    assert "p::left::c" in interpreter.configuration
+    assert "p::right::c" in interpreter.configuration
+    assert interpreter.activation_tag("p::left::c") == (1, 2)
+    assert interpreter.activation_tag("p::right::c") == (1, 2)
+
+
+def test_next_event_time_skips_stale_head_and_keeps_later_arrival(
+    model: syside.Model,
+) -> None:
+    interpreter, clock = start(model, "TimerReplacement")
+    interpreter.execute()
+    interpreter.queue_at(0.5, 0, "Reset")
+    clock.time = 0.5
+    interpreter.execute()
+    interpreter.queue_at(2, 0, "Go")
+    assert interpreter.next_event_time() == 1.5
+    assert interpreter.pending_times() == (1.5, 2)
+
+
+def test_false_guard_tied_inputs_are_discarded_before_later_enabled_input(
+    model: syside.Model,
+) -> None:
+    interpreter, clock = start(model, "FalseSignalFirst")
+    interpreter.queue_at(1, 0, *("Go" for _ in range(20)))
+    run_to_quiescence({"m": interpreter}, clock)
+    assert interpreter.configuration == ["FalseSignalFirst", "b"]

@@ -149,11 +149,6 @@ class Interpreter(SismicInterpreter):
         horizon = self.clock.time
         self._execution_time = self._cursor[0]
         self._send_tags.clear()
-        self._ordered_positions = {
-            time: position
-            for time, position in self._ordered_positions.items()
-            if time >= self._cursor[0]
-        }
         try:
             while True:
                 step = super().execute_once()
@@ -161,9 +156,9 @@ class Interpreter(SismicInterpreter):
                     return step
                 # The current position is settled. Obsolete timers must not
                 # introduce intermediate readings or hold back catch-up.
-                pending = self.pending_times()
+                pending = self.next_event_time()
                 self._execution_time = min(
-                    horizon, pending[0] if pending else horizon
+                    horizon, pending if pending is not None else horizon
                 )
         finally:
             self._time = self.time
@@ -206,8 +201,14 @@ class Interpreter(SismicInterpreter):
         ]
         return tuple(arrival.tag[0] for arrival in self._arrivals)
 
+    def next_event_time(self) -> float | None:
+        """Return the earliest scheduled time, discarding obsolete heads."""
+        while self._arrivals and self._stale(self._arrivals[0]):
+            self._arrivals.pop(0)
+        return self._arrivals[0].tag[0] if self._arrivals else None
+
     def _stale(self, arrival: _Arrival) -> bool:
-        metadata = getattr(arrival.event, TICK_METADATA_KEY, None)
+        metadata = arrival.event.data.get(TICK_METADATA_KEY)
         if metadata is None:
             return False
         source, counter = metadata
@@ -227,8 +228,8 @@ class Interpreter(SismicInterpreter):
     def _queue_event(self, event: Event) -> None:
         if isinstance(event, InternalEvent):
             phase = self._send_tags.pop(id(event), self._phase_tag)
-            delay = getattr(event, "delay", 0)
-            if getattr(event, TICK_METADATA_KEY, None) is not None:
+            delay = event.data.get("delay", 0)
+            if event.data.get(TICK_METADATA_KEY) is not None:
                 tag = (phase[0] + delay, 0) if delay else phase
             else:
                 time = phase[0] + delay
@@ -241,7 +242,7 @@ class Interpreter(SismicInterpreter):
                 self._own_positions[time] = microstep
                 tag = (time, microstep)
         else:
-            time = self.clock.time + getattr(event, "delay", 0)
+            time = self.clock.time + event.data.get("delay", 0)
             minimum = self._cursor[1] if time == self._cursor[0] else 0
             microstep = max(minimum, self._ordered_positions.get(time, -1) + 1)
             self._ordered_positions[time] = microstep
@@ -294,7 +295,9 @@ class Interpreter(SismicInterpreter):
         return arrival.event
 
     def _compute_steps(self) -> list[MicroStep]:
+        self._own_positions.clear()
         if self.time > self._cursor[0]:
+            self._ordered_positions.pop(self._cursor[0], None)
             self._cursor = (self.time, 0)
         if not self._initialized:
             self._phase_tag = self._entry_tag = self._cursor
@@ -307,9 +310,8 @@ class Interpreter(SismicInterpreter):
             self._entry_tag = (self._cursor[0], self._cursor[1] + 1)
             return self._create_steps(None, self._sort_transitions(automatic))
 
-        while self._arrivals and self._stale(self._arrivals[0]):
-            self._arrivals.pop(0)
-        if not self._arrivals or self._arrivals[0].tag[0] > self.time:
+        pending = self.next_event_time()
+        if pending is None or pending > self.time:
             return []
         tag = self._arrivals[0].tag
         head = self._arrivals[0]
@@ -318,6 +320,13 @@ class Interpreter(SismicInterpreter):
         if not self._matching_sources(head):
             # Declining an irrelevant input cannot change any activation.
             # Avoid rescanning an entire tied batch for every such input.
+            return self._delivery_steps(head, [])
+        head_transitions = super()._select_transitions(
+            head.event, self._eligible_states(head)
+        )
+        if not head_transitions:
+            # A false-guard head cannot change eligibility or compete with
+            # an enabled alternative. Consume it without scanning its ties.
             return self._delivery_steps(head, [])
         self._freeze_arrivals(tag)
         group: list[_Arrival] = []
@@ -339,9 +348,11 @@ class Interpreter(SismicInterpreter):
             for source_set in sources:
                 if related & source_set:
                     related.update(source_set)
-        candidates: list[tuple[_Arrival, list[Transition]]] = []
-        for index, arrival in enumerate(group):
-            if index and not (sources[index] & related):
+        candidates: list[tuple[_Arrival, list[Transition]]] = [
+            (head, head_transitions)
+        ]
+        for index, arrival in enumerate(group[1:], start=1):
+            if not (sources[index] & related):
                 continue
             eligible = self._eligible_states(arrival)
             candidates.append(
@@ -388,7 +399,8 @@ class Interpreter(SismicInterpreter):
         )
 
     def _apply_step(self, step: MicroStep) -> MicroStep:
-        self._own_positions.clear()
+        if step.transition is not None:
+            self._own_positions.clear()
         result = super()._apply_step(step)
         if step.entered_states:
             self._cursor = max(self._cursor, self._entry_tag)
