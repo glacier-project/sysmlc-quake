@@ -23,7 +23,7 @@ from sysmlc.codegen.structured import (
 )
 from sysmlc.errors import UnsupportedConstructError
 from sysmlc.semantics import calculations
-from sysmlc.semantics.statemachine import action_calls, transitions
+from sysmlc.semantics.statemachine import action_calls, states, transitions
 from sysmlc.semantics.statemachine.driver import StateMachineDriver
 from sysmlc.semantics.statemachine.facts import (
     AfterTrigger,
@@ -1003,12 +1003,7 @@ def _reject_unmapped_members(
     entry = container.entry_action
     for feature in container.owned_features.collect():
         if isinstance(feature, syside.SuccessionAsUsage):
-            source = feature.source_feature
-            is_initial = source is not None and (
-                source == entry
-                or str(source.qualified_name) == "States::StateAction::start"
-            )
-            if not is_initial:
+            if not states.is_initial_source(entry, feature.source_feature):
                 raise UnsupportedConstructError(
                     "a standalone `first A then B;` succession is "
                     "unsupported; spell the transition with the "
