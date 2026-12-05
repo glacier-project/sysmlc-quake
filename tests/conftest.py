@@ -10,6 +10,8 @@ from sysmlc_models.sm_examples import (  # noqa: F401  (re-exported)
     SmExample,
 )
 
+from sysmlc_quake.runtime_metadata import runtime_preamble
+
 
 @pytest.fixture
 def fresh_external_modules() -> Iterator[None]:
@@ -33,6 +35,7 @@ def string_delimiter(request: pytest.FixtureRequest) -> Any:
 
 
 QUAKE_PREAMBLE_IMPORTS = (
+    *runtime_preamble().splitlines(),
     "from math import cos as _cos, sin as _sin, tan as _tan",
 )
 

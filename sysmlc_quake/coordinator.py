@@ -5,20 +5,20 @@ from __future__ import annotations
 import enum
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
+from weakref import WeakKeyDictionary
 
 from sismic.clock import SimulatedClock
-from sismic.interpreter import Interpreter
 from sismic.model import Event
 
 from sysmlc_quake.codegen import (
     ROUTER_CONTEXT_KEY,
-    TICK_METADATA_KEY,
     VIA_DATA_KEY,
 )
+from sysmlc_quake.runtime import Interpreter
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping
     from typing import Any
 
     from sismic.model import MacroStep
@@ -48,6 +48,13 @@ class StopReason(enum.Enum):
     QUIESCENT = "quiescent, not all final"
     TIME_BOUND = "reached time bound"
     STEP_CAP = "hit step cap"
+
+
+# A cap can interrupt a round before every part observes an internally
+# advanced clock. Only that exact clock position may resume the round.
+_resume_clocks: WeakKeyDictionary[Interpreter, tuple[SimulatedClock, float]] = (
+    WeakKeyDictionary()
+)
 
 
 class PartSystemCoordinator:
@@ -95,7 +102,8 @@ class PartSystemCoordinator:
             The coordinated macro-step trace and the reason the run stopped.
 
         Raises:
-            ValueError: If ``max_steps`` is less than one.
+            ValueError: If ``max_steps`` is less than one or the shared clock
+                was advanced outside coordinated execution.
         """
         return run_to_quiescence(
             self._interpreters, self._clock, max_steps=max_steps, until=until
@@ -148,6 +156,10 @@ def run_to_quiescence(
     past ``until``, or ``max_steps`` is reached. Single machines (one
     interpreter) and part systems (many) share this loop.
 
+    The coordinator owns clock advancement. Entry requires synchronized
+    execution readings or a saved step-cap continuation at the same shared
+    clock position; invalid entry is rejected before executing model code.
+
     Args:
         interpreters: Interpreters keyed by name, all sharing ``clock``.
         clock: The shared logical clock, advanced to each next event time.
@@ -160,12 +172,33 @@ def run_to_quiescence(
         The coordinated macro-step trace and the reason the run stopped.
 
     Raises:
-        ValueError: If ``max_steps`` is less than one.
+        ValueError: If ``max_steps`` is less than one or a non-final
+            interpreter is out of sync with the shared clock without a
+            saved step-cap continuation at that clock position.
     """
     if max_steps < 1:
         raise ValueError("max_steps must be at least 1")
+    for name, interpreter in interpreters.items():
+        if (
+            not interpreter.final
+            and interpreter.time != clock.time
+            and _resume_clocks.get(interpreter) != (clock, clock.time)
+        ):
+            raise ValueError(
+                "Coordinated execution requires a synchronized clock: "
+                f"{name!r} last executed at {interpreter.time}, "
+                f"but the shared clock is {clock.time}. Process scheduled "
+                "work with "
+                "run_to_quiescence(until=...) or "
+                "PartSystemCoordinator.run(until=...). Offer future inputs "
+                "with queue_at or a delayed Event before running; do not "
+                "set the shared clock."
+            )
+    for interpreter in interpreters.values():
+        _resume_clocks.pop(interpreter, None)
 
     trace: list[CoordinatedStep] = []
+    at_bound = False
     while True:
         capped = False
         while True:
@@ -187,17 +220,24 @@ def run_to_quiescence(
                 break
 
         if capped:
+            for interpreter in interpreters.values():
+                if not interpreter.final:
+                    _resume_clocks[interpreter] = (clock, clock.time)
             return tuple(trace), StopReason.STEP_CAP
         if all(interpreter.final for interpreter in interpreters.values()):
             return tuple(trace), StopReason.FINAL
-        _purge_stale_ticks(interpreters.values())
+        if at_bound:
+            return tuple(trace), StopReason.TIME_BOUND
         next_time = _next_system_event_time(interpreters.values(), clock.time)
         if next_time is None:
             return tuple(trace), StopReason.QUIESCENT
         if until is not None and next_time > until:
-            # Leave the clock at the bound.
+            # Settle the inclusive boundary so subsequent bounded runs
+            # begin synchronized. Boundary work still counts toward the cap.
             if until > clock.time:
                 clock.time = until
+                at_bound = True
+                continue
             return tuple(trace), StopReason.TIME_BOUND
         # Advance the clock to the next event, then settle again.
         clock.time = next_time
@@ -219,47 +259,6 @@ def _route_map(
     return {key: tuple(value) for key, value in grouped.items()}
 
 
-def _purge_stale_ticks(interpreters: Iterable[Interpreter]) -> None:
-    """Drop stale time-trigger events from the internal event queues.
-
-    A time-trigger event is stale when the machine's own delivery rules
-    would ignore it: its source state is no longer active, or its
-    activation stamp no longer matches the state's counter. Left queued, a
-    stale event makes the clock chase an instant where nothing happens.
-    """
-    for interpreter in interpreters:
-        queue = _internal_queue(interpreter)
-        if any(_is_stale_tick(event, interpreter) for _time, event in queue):
-            queue[:] = [
-                (time, event)
-                for time, event in queue
-                if not _is_stale_tick(event, interpreter)
-            ]
-
-
-def _is_stale_tick(event: Event, interpreter: Interpreter) -> bool:
-    """Whether the machine would ignore this time-trigger event."""
-    metadata = getattr(event, TICK_METADATA_KEY, None)
-    if metadata is None:
-        return False
-    state_name, counter_name = metadata
-    if state_name not in interpreter.configuration:
-        return True
-    return bool(event.n != interpreter.context[counter_name])
-
-
-def _internal_queue(interpreter: Interpreter) -> list[tuple[float, Event]]:
-    """The interpreter's private internal event queue, as a mutable list.
-
-    sismic exposes no public accessor for pending events, so this is the one
-    site that names the private ``_internal_queue`` attribute and asserts its
-    ``(time, event)`` list shape. ``_queue_times`` reads it and the stale-tick
-    purge rewrites it in place; the in-place rewrite relies on order-preserving
-    filtering to keep sismic's queue in its scheduled order.
-    """
-    return cast("list[tuple[float, Event]]", interpreter._internal_queue)
-
-
 def _next_system_event_time(
     interpreters: Iterable[Interpreter], current_time: float
 ) -> float | None:
@@ -272,21 +271,7 @@ def _next_system_event_time(
         candidate
         for interpreter in interpreters
         if not interpreter.final
-        for candidate in _queue_times(interpreter)
-        if candidate > current_time
+        if (candidate := interpreter.next_event_time()) is not None
+        and candidate > current_time
     ]
     return min(candidates) if candidates else None
-
-
-def _queue_times(interpreter: Interpreter) -> tuple[float, ...]:
-    """Return the scheduled times in the interpreter's two event queues.
-
-    The internal queue is read through ``_internal_queue``; the external queue
-    has no public accessor either and is read the same private way.
-    """
-    times = [time for time, _event in _internal_queue(interpreter)]
-    external = cast(
-        "Sequence[tuple[float, Event]]", interpreter._external_queue
-    )
-    times.extend(time for time, _event in external)
-    return tuple(times)

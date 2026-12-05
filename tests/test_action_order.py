@@ -2,11 +2,11 @@ from pathlib import Path
 
 import pytest
 import syside
-from sismic.interpreter import Interpreter
 from sysmlc.errors import UnsupportedConstructError
 from sysmlc.sysml.loading import load_model
 
 from sysmlc_quake import build_statechart
+from sysmlc_quake.runtime import Interpreter
 
 FIXTURES = Path(__file__).parent / "fixtures" / "action-order"
 

@@ -13,7 +13,7 @@ Quake turns the paradigm-neutral facts produced by the core's state-machine
 driver into a `sismic.model.Statechart`: states, transitions, guards,
 attribute initializers and action bodies become the statechart's preamble,
 `on_entry`/`on_exit` blocks and transition actions. The result is executable
-by a sismic `Interpreter`.
+by the Quake `Interpreter` built on Sismic.
 
 For connected multi-machine systems it also supplies a coordinator that runs
 one interpreter per part on a shared logical clock, routing signals between
@@ -78,11 +78,20 @@ Or use the API directly:
 ```python
 from sysmlc.sysml.loading import load_model
 from sysmlc_models.sm_examples import SM_EXAMPLES_DIR
-from sysmlc_quake import build_statechart
+from sysmlc_quake import Interpreter, build_statechart
 
 model = load_model(SM_EXAMPLES_DIR / "sm01-helloworld")
 statechart = build_statechart(model, "SM01::Machine")
+interpreter = Interpreter(statechart)
+interpreter.execute()
 ```
+
+Generated artifacts require `sysmlc_quake.runtime.Interpreter`, including after
+Sismic YAML import. Stock Sismic execution fails with a diagnostic. The Quake
+executor retains Sismic's statechart representation, action evaluation and
+transition execution, and supplies logical event delivery. See the
+[runtime contract](docs/quake-mapping.md#logical-event-delivery) for ordered
+inputs, explicit ties and serialization requirements.
 
 `examples/run_all_quake.py` sweeps the bundled showcase and sm-examples
 corpora through the CLI and reports a per-model verdict.

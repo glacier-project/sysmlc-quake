@@ -3,11 +3,11 @@ from pathlib import Path
 import pytest
 import syside
 from sismic.exceptions import InvariantError
-from sismic.interpreter import Interpreter
 from sismic.io import import_from_yaml
 from sysmlc.sysml.loading import load_model
 
 from sysmlc_quake.builder import build_statechart_artifact
+from sysmlc_quake.runtime import Interpreter
 from sysmlc_quake.serialize import to_yaml
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "constraint-identity"

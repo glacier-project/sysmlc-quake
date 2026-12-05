@@ -58,8 +58,9 @@ def test_missing_external_function_names_function_and_module(
 def test_entry_import_survives_named_payload_transition_at_runtime(
     tmp_path: Path,
 ) -> None:
-    from sismic.interpreter import Interpreter
     from sysmlc.cli import _load_external_modules
+
+    from sysmlc_quake.runtime import Interpreter
 
     (tmp_path / "model.sysml").write_text("""
         package PayloadTracking {
@@ -117,7 +118,8 @@ def test_explicit_artifact_overrides_a_native_body_at_each_use(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sismic.clock import SimulatedClock
-    from sismic.interpreter import Interpreter
+
+    from sysmlc_quake.runtime import Interpreter
 
     path = tmp_path / "native_override.py"
     path.write_text(

@@ -3,11 +3,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-from sismic.interpreter import Interpreter
 from sysmlc.errors import UnsupportedConstructError
 from sysmlc.sysml.loading import load_model
 
 from sysmlc_quake import build_statechart
+from sysmlc_quake.runtime import Interpreter
 
 if TYPE_CHECKING:
     from pathlib import Path

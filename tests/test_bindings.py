@@ -4,7 +4,6 @@ import re
 from pathlib import Path
 
 import pytest
-from sismic.interpreter import Interpreter
 from sismic.io import import_from_yaml
 from sysmlc.cli import main
 from sysmlc.errors import UnsupportedConstructError
@@ -12,6 +11,7 @@ from sysmlc.sysml.loading import load_model
 from sysmlc.values import configure_model
 
 from sysmlc_quake.builder import build_statechart
+from sysmlc_quake.runtime import Interpreter
 
 BINDINGS_DIR = Path(__file__).resolve().parent / "fixtures" / "bindings"
 

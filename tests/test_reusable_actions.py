@@ -3,7 +3,6 @@
 from pathlib import Path
 
 import pytest
-from sismic.interpreter import Interpreter
 from sysmlc.errors import UnsupportedConstructError
 from sysmlc.sysml.loading import load_model
 from sysmlc.values import configure_model
@@ -12,6 +11,7 @@ from sysmlc_models.sm_examples import SM_EXAMPLES_DIR
 from sysmlc_quake import build_statechart
 from sysmlc_quake.coordinator import PartSystemCoordinator, StopReason
 from sysmlc_quake.parts import build_part_system
+from sysmlc_quake.runtime import Interpreter
 
 
 @pytest.mark.parametrize("name", ["Machine", "Inline"])

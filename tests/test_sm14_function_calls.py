@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sismic.interpreter import Interpreter
 from sysmlc.sysml.loading import load_model
 from sysmlc_models.sm_examples import SM_EXAMPLES_DIR
 
 from sysmlc_quake import build_statechart
+from sysmlc_quake.runtime import Interpreter
 from tests import _load_inline_model
 from tests.conftest import (
     QUAKE_PREAMBLE_IMPORTS,

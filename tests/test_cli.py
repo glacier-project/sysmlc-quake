@@ -61,7 +61,9 @@ def test_quake_build_with_python_imports(
     assert rc == 0
     yaml_path = out / "Ramp.yaml"
     sc = import_from_yaml(filepath=str(yaml_path))
-    assert sc.preamble.splitlines()[:2] == [
+    assert [
+        line for line in sc.preamble.splitlines() if line.startswith("from ")
+    ][:2] == [
         "from math import cos as _cos, sin as _sin, tan as _tan",
         "from ext import step",
     ]

@@ -62,6 +62,7 @@ from sysmlc_quake.codegen import (
     payload_reader_lines,
     types_module_for,
 )
+from sysmlc_quake.runtime_metadata import runtime_preamble
 
 if TYPE_CHECKING:
     from sysmlc.sysml.foreign_artifact.base import ForeignArtifact
@@ -313,7 +314,10 @@ class SismicBuilder:
         if imports:
             self._preamble[0:0] = imports
         statechart = self._assemble(
-            Statechart(name=self._name, preamble="\n".join(self._preamble))
+            Statechart(
+                name=self._name,
+                preamble=runtime_preamble() + "\n" + "\n".join(self._preamble),
+            )
         )
         for event_name, port in sorted(self._needs.undeliverable_sends):
             logger.warning(
@@ -337,8 +341,8 @@ class SismicBuilder:
         groups: dict[tuple[str, str], list[int]] = {}
         for index, transition in enumerate(self._transition_facts):
             trigger = transition.trigger
-            if isinstance(trigger, SignalTrigger):
-                groups.setdefault((transition.source, "signal"), []).append(
+            if isinstance(trigger, (SignalTrigger, AfterTrigger, AtTrigger)):
+                groups.setdefault((transition.source, "event"), []).append(
                     index
                 )
             elif isinstance(trigger, WhenTrigger) or trigger is None:
@@ -347,11 +351,11 @@ class SismicBuilder:
                 )
         priorities: dict[int, int] = {}
         for (_, kind), indices in groups.items():
-            is_signal = kind == "signal"
+            has_event = kind == "event"
             indices = self._declaration_order(indices)
             # Eventless ranks end at the default priority, so a lone
             # eventless transition keeps its default serialized form.
-            lowest = 1 if is_signal else 0
+            lowest = 1 if has_event else 0
             priorities.update(
                 (index, len(indices) - 1 - rank + lowest)
                 for rank, index in enumerate(indices)
@@ -1101,7 +1105,7 @@ def build_statechart(
             where such a send is dropped.
 
     Returns:
-        A sismic ``Statechart`` ready to feed into ``Interpreter``.
+        A sismic ``Statechart`` for ``sysmlc_quake.runtime.Interpreter``.
     """
     artifact = build_statechart_artifact(
         model,

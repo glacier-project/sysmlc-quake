@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 from sismic.clock import SimulatedClock
 from sismic.exceptions import SismicError
-from sismic.interpreter import Interpreter
 from sysmlc.errors import ExecutionError
 
 from sysmlc_quake.builder import build_statechart_artifact
@@ -18,6 +17,7 @@ from sysmlc_quake.coordinator import (
     run_to_quiescence,
 )
 from sysmlc_quake.parts import build_part_system
+from sysmlc_quake.runtime import Interpreter
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
