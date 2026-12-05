@@ -304,7 +304,12 @@ class SismicBuilder:
         self._plan_entry_decisions()
         # Discover types and external calls in actions and guards before
         # choosing imports, including enums referenced only by a transition.
-        self._assemble(Statechart(name=self._name, preamble=""))
+        skeleton = self._assemble(Statechart(name=self._name, preamble=""))
+        region_children = {
+            state.name: skeleton.children_for(state.name)
+            for state in self._state_facts
+            if state.kind is StateKind.PARALLEL
+        }
         imports = self._preamble_import_lines()
         for symbol in sorted(self._needs.payload_constructors):
             self._reject_imported(payload_constructor(symbol))
@@ -313,10 +318,11 @@ class SismicBuilder:
             imports.extend(payload_reader_lines())
         if imports:
             self._preamble[0:0] = imports
+        header = runtime_preamble(region_children=region_children)
         statechart = self._assemble(
             Statechart(
                 name=self._name,
-                preamble=runtime_preamble() + "\n" + "\n".join(self._preamble),
+                preamble=header + "\n" + "\n".join(self._preamble),
             )
         )
         for event_name, port in sorted(self._needs.undeliverable_sends):

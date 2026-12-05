@@ -455,6 +455,25 @@ and each region is itself a composite state with its own `initial`. Like other
 states, an orthogonal state can also carry its own `entry`/`do`/`exit` actions as
 `on entry`/`on exit` (Section 4).
 
+Quake uses declaration order to initialize shared data on parallel entry
+(execution profile P01). For example, suppose two regions append 1 and 2 to
+a shared sequence on entry and their initial children append 3 and 4. The
+sequence is 1234. Swapping the two region declarations gives 2143, even if
+the state names stay the same.
+
+On each activation the Quake interpreter enters the direct regions in
+declaration order. Each runs its own entry and finite `do` before an initial
+descendant enters. The interpreter then visits the regions' initial subtrees
+in declaration order, applying the same rule at each nested parallel state.
+The YAML preamble records each parallel state's ordered region names, so
+importing a statechart preserves the order even when Sismic reconstructs
+its child lists in a different order.
+Actions, including sends and timer arming, execute on the state that owns them.
+Ordinary transition selection resumes once the initial configuration is stable.
+This profile choice orders initialization where effects are observable.
+SysML permits concurrent regional progress, and independent state notifications
+can interleave across targets.
+
 ```sysml
 state def MachineParallel parallel {
     state lights {

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from sismic.model import OrthogonalState
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
@@ -67,4 +69,15 @@ def read_runtime_metadata(statechart: Statechart) -> dict[str, Any]:
         for parent, names in children.items()
     ):
         raise ValueError("Invalid Quake parallel child metadata")
+    expected = {
+        name: sorted(statechart.children_for(name))
+        for name in statechart.states
+        if isinstance(statechart.state_for(name), OrthogonalState)
+    }
+    if {
+        parent: sorted(names) for parent, names in children.items()
+    } != expected:
+        raise ValueError(
+            "Invalid region declaration order. Rebuild the Quake artifact."
+        )
     return data
