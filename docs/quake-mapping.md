@@ -328,6 +328,12 @@ state def MachineNested {
   - {name: running::hot}
 ```
 
+On entry to a nested sequential state with no initial route, Quake selects the
+first directly declared child. An explicit transition
+target such as `then running.hot` enters the named child after the parent’s
+entry action. A guarded initial route is diagnosed as unsupported. Sequential machine
+roots still require an explicit initial route.
+
 *Why:* each nested state's sismic name is its full parent chain, not just its
 own identifier: `warming` inside `running` is named `running::warming` (and
 `running::warming::low` one level deeper). That keeps state names unique when two
