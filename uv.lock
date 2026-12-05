@@ -1281,7 +1281,7 @@ source = { git = "https://github.com/glacier-project/sysmlc-library?branch=main#
 [[package]]
 name = "sysmlc-models"
 version = "0.0.0"
-source = { git = "https://github.com/glacier-project/sysmlc-models?branch=main#567d80f82b37ec40393bab4e45e6ced1380c47bc" }
+source = { git = "https://github.com/glacier-project/sysmlc-models?branch=main#f26bf6c34c7c8ad356ce39e67b15818c3c7f9459" }
 
 [[package]]
 name = "sysmlc-quake"
