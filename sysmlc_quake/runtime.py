@@ -12,13 +12,14 @@ from sismic.interpreter import Interpreter as SismicInterpreter
 from sismic.model import Event, InternalEvent, MicroStep, Statechart, Transition
 
 from sysmlc_quake.codegen import TICK_METADATA_KEY
+from sysmlc_quake.parallel_entry import ordered_initial_step
 from sysmlc_quake.runtime_metadata import (
     RUNTIME_CONTEXT_KEY,
     read_runtime_metadata,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from sismic.clock import Clock
     from sismic.model import MacroStep
@@ -293,6 +294,16 @@ class Interpreter(SismicInterpreter):
             self._arrivals.remove(arrival)
             self._selected = None
         return arrival.event
+
+    def _create_stabilization_step(
+        self, names: Iterable[str]
+    ) -> MicroStep | None:
+        regions = self._runtime_metadata["region_children"]
+        if regions:
+            active = names if isinstance(names, set) else set(names)
+            step = ordered_initial_step(self.statechart, active, regions)
+            return step or super()._create_stabilization_step(active)
+        return super()._create_stabilization_step(names)
 
     def _compute_steps(self) -> list[MicroStep]:
         self._own_positions.clear()
