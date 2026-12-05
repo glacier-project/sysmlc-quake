@@ -486,17 +486,22 @@ Separate inputs already queued at one logical tag can also complete sibling
 regions together. Quake dispatches those occurrences sequentially. Once a
 region reaches its final state, its exit can wait for the other tied inputs.
 An enabled automatic round starts a new checkpoint. A false automatic guard
-does not. An intervening input addressed to the parallel state or its
-ancestor closes the pending checkpoint before that guard runs, even if the
-guard declines. For example, with inputs B, Stop, A at one tag, Stop can
-observe B's region exit before A has been dispatched. Foundation event
-eligibility and transition effects retain their sequential dispatch order.
+does not. When the next occurrence in the queue has an eligible source at
+the parallel state or its ancestor, Quake closes the pending checkpoint
+before evaluating that occurrence, even if the guard declines. For example,
+with inputs B, Stop, A at one tag, Stop can observe B's region exit before
+A has been dispatched. Rosetta can retain Stop until its children settle,
+leading to a different guard result.
+
+Tied inputs competing at a shared source still use Quake's event arbitration.
+If X heads the queue and Stop behind it also matches X's source, arbitration
+can inspect Stop's ancestor guard while selecting X. That inspection can see
+the value before the regional exits. A subsequent dispatch of Stop at the
+head sees the finalized writes.
 For a transition sourced inside a sibling that escapes the parallel state,
 its guard participates in the sibling selection. If it is selected, pending
 regional exits run before the escape effect. Cancelled timers do not hold
 regional exits past their checkpoint.
-Rosetta can retain an ancestor input until its children settle, leading to a
-different guard result in this case.
 
 The interpreter uses the chart's scoped final states and the ordered region
 names carried in YAML. It exits each ready final state and its owning region

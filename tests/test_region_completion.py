@@ -315,6 +315,68 @@ def test_cancelled_tied_timer_closes_the_checkpoint(
         assert runtime.context["seen"] == (1 if recipient == "sibling" else -1)
 
 
+@pytest.mark.parametrize(
+    ("inputs", "guard_reads"),
+    [(("B", "X", "Stop"), [0, 1]), (("B", "Stop", "X"), [1])],
+)
+def test_shared_source_arbitration_with_a_pending_exit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    inputs: tuple[str, ...],
+    guard_reads: list[int],
+) -> None:
+    model = _load_inline_model(
+        tmp_path,
+        """package SharedSource {
+            private import ScalarValues::*;
+            calc def observe { in value : Integer; return : Integer; }
+            item def B; item def X; item def Stop;
+            state def M {
+                attribute sequence : Integer := 0;
+                entry; then p;
+                state p parallel {
+                    state firstRegion {
+                        exit assign sequence := sequence * 10 + 1;
+                        entry; then w; state w;
+                        transition first w accept B then done;
+                    }
+                    state secondRegion {
+                        exit assign sequence := sequence * 10 + 2;
+                        entry; then w; state w; state busy;
+                        transition first w accept X then busy;
+                        transition first w accept Stop if false then busy;
+                    }
+                }
+                state stopped;
+                transition first p accept Stop if observe(sequence) == 1 then stopped;
+            }
+        }""",
+    )
+    support = tmp_path / "shared_source_probe.py"
+    support.write_text(
+        "def observe(value: int) -> int:\n"
+        "    print('GUARD', value)\n"
+        "    return value\n"
+    )
+    monkeypatch.syspath_prepend(tmp_path)
+    chart = build_statechart(
+        model, "SharedSource::M", external=[ForeignArtifact(support, "python")]
+    )
+    runtime = Interpreter(chart)
+    runtime.execute()
+    runtime.queue_at(1, 0, *inputs)
+    runtime.clock.time = 1
+    runtime.execute()
+    assert [
+        int(line.removeprefix("GUARD "))
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("GUARD ")
+    ] == guard_reads
+    assert "stopped" in runtime.configuration
+    assert runtime.context["sequence"] == 12
+
+
 def test_coordinator_receives_finalized_region_sends() -> None:
     report = run_part_system(load_model(FIXTURE), "RegionCompletion::system")
     assert [
