@@ -1038,7 +1038,7 @@ def build_statechart_with_needs(
         resolve(model, syside.StateDefinition, state_def_qn)
     )
     name = state_def_qn.split("::")[-1]
-    return StateMachineDriver(model).run(
+    return StateMachineDriver(model, default_first_substate=True).run(
         state_def_qn,
         SismicBuilder(
             name,
@@ -1069,7 +1069,9 @@ def build_statechart_artifact(
         needs=needs,
         part_system_mode=part_system_mode,
     )
-    statechart = StateMachineDriver(model).run(state_def_qn, builder)
+    statechart = StateMachineDriver(model, default_first_substate=True).run(
+        state_def_qn, builder
+    )
     # The module is only rendered here, not installed: executing consumers
     # install right before execution, so a write-only build has no
     # process-global side effect.
