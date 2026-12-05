@@ -14,6 +14,7 @@ from sysmlc_quake.backend import QuakeBackend
 from sysmlc_quake.coordinator import (
     PartSystemCoordinator,
     StopReason,
+    run_to_quiescence,
 )
 from sysmlc_quake.parts import QuakePartSystem, build_part_system
 from tests import _load_inline_model
@@ -130,6 +131,93 @@ def test_coordinator_drains_cross_machine_cascade_at_one_time() -> None:
         and entry.step.event.name in {"Ping", "Pong"}
     ]
     assert routed_times == [0.1, 0.1]
+
+
+@pytest.mark.parametrize("started", [False, True])
+@pytest.mark.parametrize("jump", [3, 6])
+@pytest.mark.parametrize("shared_function", [False, True])
+def test_coordinated_clock_jump_is_rejected_before_execution(
+    started: bool, jump: float, shared_function: bool
+) -> None:
+    system = build_part_system(load_model(FIX), "Part01::pingSystem")
+    coordinator = PartSystemCoordinator(system)
+    if started:
+        coordinator.run(until=0)
+    before = {
+        name: (interpreter.configuration, dict(interpreter.context))
+        for name, interpreter in coordinator.interpreters.items()
+    }
+    notifications = []
+    for interpreter in coordinator.interpreters.values():
+        interpreter.attach(notifications.append)
+    coordinator.clock.time = jump
+    with pytest.raises(ValueError, match="requires a synchronized clock"):
+        if shared_function:
+            run_to_quiescence(coordinator.interpreters, coordinator.clock)
+        else:
+            coordinator.run()
+    assert notifications == []
+    assert {
+        name: (interpreter.configuration, dict(interpreter.context))
+        for name, interpreter in coordinator.interpreters.items()
+    } == before
+
+
+def test_repeated_coordinated_bounds_preserve_routing_chronology() -> None:
+    system = build_part_system(load_model(FIX), "Part01::pingSystem")
+    coordinator = PartSystemCoordinator(system)
+    for bound in (0.025, 0.05):
+        _, reason = coordinator.run(until=bound)
+        assert reason == StopReason.TIME_BOUND
+        assert coordinator.clock.time == bound
+        assert all(
+            interpreter.time == bound
+            for interpreter in coordinator.interpreters.values()
+        )
+    trace, reason = coordinator.run(until=0.1)
+    assert reason == StopReason.QUIESCENT
+    assert [
+        (row.instance, row.step.event.name, row.step.time)
+        for row in trace
+        if row.step.event and row.step.event.name in {"Ping", "Pong"}
+    ] == [("plant", "Ping", 0.1), ("tb", "Pong", 0.1)]
+    assert coordinator.interpreters["tb"].context["verdict"] == 0
+    assert coordinator.interpreters["tb"].final
+
+
+def test_step_cap_resumes_an_incomplete_coordinated_round() -> None:
+    system = build_part_system(load_model(FIX), "Part01::pingSystem")
+    coordinator = PartSystemCoordinator(system)
+    # Put the timed sender first so the cap interrupts the newly advanced
+    # round before the receiver has observed that clock reading.
+    interpreters = {
+        name: coordinator.interpreters[name] for name in ("tb", "plant")
+    }
+    trace = []
+    partial_round = False
+    for _ in range(20):
+        steps, reason = run_to_quiescence(
+            interpreters, coordinator.clock, until=0.1, max_steps=1
+        )
+        trace.extend(steps)
+        if reason != StopReason.STEP_CAP:
+            break
+        assert len(steps) == 1
+        partial_round |= any(
+            interpreter.time < coordinator.clock.time
+            for interpreter in interpreters.values()
+            if not interpreter.final
+        )
+    else:
+        pytest.fail("step-cap continuation did not settle")
+    assert partial_round
+    assert reason == StopReason.QUIESCENT
+    assert interpreters["tb"].context["verdict"] == 0
+    assert [
+        (row.step.event.name, row.step.time)
+        for row in trace
+        if row.step.event and row.step.event.name in {"Ping", "Pong"}
+    ] == [("Ping", 0.1), ("Pong", 0.1)]
 
 
 TWINS_MODEL = """

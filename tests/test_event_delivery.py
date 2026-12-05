@@ -16,7 +16,7 @@ from sysmlc_quake import (
     build_statechart,
     build_statechart_artifact,
 )
-from sysmlc_quake.coordinator import run_to_quiescence
+from sysmlc_quake.coordinator import StopReason, run_to_quiescence
 from sysmlc_quake.events import payload_event
 from sysmlc_quake.runtime_metadata import runtime_preamble
 from sysmlc_quake.serialize import to_yaml
@@ -363,3 +363,35 @@ def test_false_guard_tied_inputs_are_discarded_before_later_enabled_input(
     interpreter.queue_at(1, 0, *("Go" for _ in range(20)))
     run_to_quiescence({"m": interpreter}, clock)
     assert interpreter.configuration == ["FalseSignalFirst", "b"]
+
+
+def test_boundary_work_counts_toward_cap_and_can_resume(
+    model: syside.Model,
+) -> None:
+    interpreter, clock = start(model, "TimerChain")
+    interpreter.execute()
+    for expected in ("b", "c"):
+        steps, reason = run_to_quiescence(
+            {"m": interpreter}, clock, until=1, max_steps=1
+        )
+        assert reason == StopReason.STEP_CAP
+        assert len(steps) == 1
+        assert steps[0].step.time == 1
+        assert interpreter.configuration == ["TimerChain", expected]
+    steps, reason = run_to_quiescence({"m": interpreter}, clock, until=1)
+    assert reason == StopReason.TIME_BOUND
+    assert steps == ()
+    assert clock.time == interpreter.time == 1
+
+
+def test_step_cap_continuation_does_not_authorize_an_external_clock_jump(
+    model: syside.Model,
+) -> None:
+    interpreter, clock = start(model, "TimerChain")
+    _, reason = run_to_quiescence({"m": interpreter}, clock, max_steps=1)
+    assert reason == StopReason.STEP_CAP
+    before = interpreter.configuration
+    clock.time = 3
+    with pytest.raises(ValueError, match="requires a synchronized clock"):
+        run_to_quiescence({"m": interpreter}, clock)
+    assert interpreter.configuration == before

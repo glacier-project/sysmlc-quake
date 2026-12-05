@@ -30,9 +30,8 @@ and takes precedence over any delay field in the event.
 
 The host must finish offering all occurrences at a logical position before
 executing that position. It cannot retroactively add an arrival before the
-interpreter's `logical_tag`. `run_to_quiescence` advances a shared simulated
-clock to the next scheduled elapsed time; `execute`/`execute_once` process
-available work up to the supplied clock reading, inclusively. If the caller
+interpreter's `logical_tag`. For direct interpreter use, `execute`/`execute_once`
+process available work up to the supplied clock reading, inclusively. If the caller
 jumps that clock forward, overdue work runs chronologically at its original
 logical time. Automatic work settles there before advancing to the next
 arrival. The interpreter's `time`, action/guard time reads, state entry times
@@ -41,6 +40,17 @@ clock is never rewound. Thus a timer at 1 s can enter B before an arrival at
 1.5 s even if the caller first executes at 2 s. Initialization runs at the
 clock reading captured when the interpreter was constructed. Neither path
 requires an epsilon delay for zero-time internal work.
+
+Coordinated execution owns its shared clock. Advance through
+`PartSystemCoordinator.run(until=...)` or `run_to_quiescence(..., until=...)`.
+At entry, non-final interpreters must agree with the shared clock reading;
+an external clock jump is rejected before any model action or guard runs.
+Coordination steps to scheduled times and settles inclusive `until` boundaries
+before returning, so repeated bounded calls remain valid. A step cap can pause
+a round before every part observes an internally advanced time: the coordinator
+records that continuation, which may resume only at the same clock reading.
+This keeps routing at the sender's execution time without defining new
+cross-part microstep ordering. Direct catch-up is not a system-wide scheduler.
 
 During catch-up, observers read `interpreter.time` or `MacroStep.time` for the
 logical execution reading. The caller clock still holds the horizon. Sismic
