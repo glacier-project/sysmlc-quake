@@ -1264,7 +1264,7 @@ wheels = [
 [[package]]
 name = "sysmlc"
 version = "0.0.0"
-source = { git = "https://github.com/glacier-project/sysmlc-core?branch=main#f308bf0ff864316e352de398a9b520a756e44af7" }
+source = { git = "https://github.com/glacier-project/sysmlc-core?branch=main#e64a4a0cf95eb1ad2b217d0ac8c65ce37dc860f0" }
 dependencies = [
     { name = "pyyaml" },
     { name = "syside" },
