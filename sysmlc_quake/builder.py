@@ -342,7 +342,7 @@ class SismicBuilder:
         for index, transition in enumerate(self._transition_facts):
             trigger = transition.trigger
             if isinstance(trigger, (SignalTrigger, AfterTrigger, AtTrigger)):
-                groups.setdefault((transition.source, "signal"), []).append(
+                groups.setdefault((transition.source, "event"), []).append(
                     index
                 )
             elif isinstance(trigger, WhenTrigger) or trigger is None:
@@ -351,11 +351,11 @@ class SismicBuilder:
                 )
         priorities: dict[int, int] = {}
         for (_, kind), indices in groups.items():
-            is_signal = kind == "signal"
+            has_event = kind == "event"
             indices = self._declaration_order(indices)
             # Eventless ranks end at the default priority, so a lone
             # eventless transition keeps its default serialized form.
-            lowest = 1 if is_signal else 0
+            lowest = 1 if has_event else 0
             priorities.update(
                 (index, len(indices) - 1 - rank + lowest)
                 for rank, index in enumerate(indices)

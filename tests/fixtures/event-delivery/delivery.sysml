@@ -91,11 +91,13 @@ package Delivery {
         entry; then a;
         state a;
         state b { entry assign sourceValue := 99; }
-        state c;
+        state c; state verified; state wrong;
         transition first a accept Ext
             do send new Data(value=sourceValue) to own then b;
         transition first b accept data : Data
             do assign received := data.value then c;
+        transition first c if received == 42 and sourceValue == 99 then verified;
+        transition first c then wrong;
     }
     state def Reentry {
         entry; then a;
@@ -138,6 +140,23 @@ package Delivery {
                 state a; state b; state c;
                 transition first a accept after 1 [s] then b;
                 transition first b accept Go then c;
+            }
+        }
+    }
+    state def ParallelGuard {
+        attribute ready : Boolean := false;
+        entry; then p;
+        state p parallel {
+            state left {
+                entry; then a;
+                state a; state b;
+                transition first a accept after 1 [s]
+                    do assign ready := true then b;
+            }
+            state right {
+                entry; then a;
+                state a; state b;
+                transition first a accept after 1 [s] if ready then b;
             }
         }
     }

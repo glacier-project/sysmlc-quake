@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import insort_right
 from dataclasses import dataclass
 from math import isfinite
 from typing import TYPE_CHECKING, Any
@@ -33,7 +34,6 @@ class _Arrival:
     order: int
     event: Event
     eligible: dict[str, int] | None = None
-    candidates: list[Transition] | None = None
     dispatch_tag: Tag | None = None
 
 
@@ -177,9 +177,12 @@ class Interpreter(SismicInterpreter):
         )
 
     def _append(self, event: Event, tag: Tag) -> None:
-        self._arrivals.append(_Arrival(tag, self._order, event))
+        insort_right(
+            self._arrivals,
+            _Arrival(tag, self._order, event),
+            key=lambda arrival: (arrival.tag, arrival.order),
+        )
         self._order += 1
-        self._arrivals.sort(key=lambda arrival: (arrival.tag, arrival.order))
 
     def _queue_event(self, event: Event) -> None:
         if isinstance(event, InternalEvent):
@@ -211,7 +214,9 @@ class Interpreter(SismicInterpreter):
 
     def _freeze_arrivals(self, tag: Tag) -> None:
         for arrival in self._arrivals:
-            if arrival.tag <= tag and arrival.eligible is None:
+            if arrival.tag > tag:
+                break
+            if arrival.eligible is None:
                 arrival.eligible = {
                     state: self._generations[state]
                     for state in self._configuration
@@ -250,25 +255,46 @@ class Interpreter(SismicInterpreter):
             self._entry_tag = (self._cursor[0], self._cursor[1] + 1)
             return self._create_steps(None, self._sort_transitions(automatic))
 
-        self.pending_times()
+        while self._arrivals and self._stale(self._arrivals[0]):
+            self._arrivals.pop(0)
         if not self._arrivals or self._arrivals[0].tag[0] > self.time:
             return []
         tag = self._arrivals[0].tag
         self._freeze_arrivals(tag)
-        group = [arrival for arrival in self._arrivals if arrival.tag == tag]
-        candidates: list[tuple[_Arrival, list[Transition]]] = []
+        group: list[_Arrival] = []
+        for arrival in self._arrivals:
+            if arrival.tag != tag:
+                break
+            group.append(arrival)
         for arrival in group:
-            eligible = self._eligible_states(arrival)
-            if arrival.candidates is None:
+            if arrival.dispatch_tag is None:
                 arrival.dispatch_tag = max(self._cursor, tag)
-                arrival.candidates = super()._select_transitions(
-                    arrival.event, eligible
-                )
+        # Only evaluate competing sources together. Evaluating a separate
+        # region's guard early would move its read before the preceding
+        # region's effect, changing Sismic's independent-region behavior.
+        sources = [
+            {
+                transition.source
+                for transition in self._statechart.transitions
+                if transition.event == arrival.event.name
+                and transition.source in self._eligible_states(arrival)
+            }
+            for arrival in group
+        ]
+        related = set(sources[0])
+        previous: set[str] | None = None
+        while previous != related:
+            previous = related.copy()
+            for source_set in sources:
+                if related & source_set:
+                    related.update(source_set)
+        candidates: list[tuple[_Arrival, list[Transition]]] = []
+        for index, arrival in enumerate(group):
+            if index and not (sources[index] & related):
+                continue
+            eligible = self._eligible_states(arrival)
             candidates.append(
-                (
-                    arrival,
-                    [t for t in arrival.candidates if t.source in eligible],
-                )
+                (arrival, super()._select_transitions(arrival.event, eligible))
             )
         # Compare declaration priorities only at a common source. Unrelated
         # regions retain arrival order and Sismic's hierarchy rules.

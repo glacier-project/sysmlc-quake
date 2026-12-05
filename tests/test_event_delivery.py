@@ -117,7 +117,7 @@ def test_payload_is_sampled_at_send(model: syside.Model) -> None:
     interpreter, clock = start(model, "Payload", "yaml")
     interpreter.queue_at(0, 0, "Ext", payload_event("Data", {"value": 7}))
     run_to_quiescence({"m": interpreter}, clock)
-    assert interpreter.configuration == ["Payload", "c"]
+    assert interpreter.configuration == ["Payload", "verified"]
     assert interpreter.context["received"] == 42
     assert interpreter.context["sourceValue"] == 99
     assert clock.time == 0
@@ -184,6 +184,16 @@ def test_unordered_payload_collision_is_explicit(model: syside.Model) -> None:
     interpreter.queue_at(0, 0, "Go", "Go")
     with pytest.raises(ValueError, match="Unordered simultaneous payloads"):
         run_to_quiescence({"m": interpreter}, clock)
+
+
+def test_independent_sources_keep_dispatch_guard_timing(
+    model: syside.Model,
+) -> None:
+    interpreter, clock = start(model, "ParallelGuard")
+    run_to_quiescence({"m": interpreter}, clock)
+    assert interpreter.context["ready"] is True
+    assert "p::left::b" in interpreter.configuration
+    assert "p::right::b" in interpreter.configuration
 
 
 def test_stock_execution_fails_clearly(model: syside.Model) -> None:
