@@ -349,9 +349,11 @@ class Interpreter(SismicInterpreter):
         if self._ready_regions:
             # A selected transition can cancel a timer that was tied with
             # its input. Decide against the live queue before reading guards.
-            while self._arrivals and self._stale(self._arrivals[0]):
-                self._arrivals.pop(0)
-            head = self._arrivals[0] if self._arrivals else None
+            head = (
+                self._arrivals[0]
+                if self.next_event_time() is not None
+                else None
+            )
             due: list[MicroStep] = [
                 self._finalize_regions(parent, self._entry_tag)
                 for parent in list(self._ready_regions)
@@ -418,14 +420,8 @@ class Interpreter(SismicInterpreter):
         # Inspect the incoming occurrence's eligible sources, without
         # evaluating its guard. An intervening ancestor input observes the
         # exits already due even when its own guard subsequently declines.
-        eligible = self._eligible_states(arrival)
         ancestors = {parent, *self.statechart.ancestors_for(parent)}
-        return any(
-            t.event == arrival.event.name
-            and t.source in eligible
-            and t.source in ancestors
-            for t in self.statechart.transitions
-        )
+        return not ancestors.isdisjoint(self._matching_sources(arrival))
 
     def _finalize_regions(self, parent: str, tag: Tag) -> _RegionExits:
         finals = self._ready_regions.pop(parent)
