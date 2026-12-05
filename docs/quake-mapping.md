@@ -495,9 +495,10 @@ leading to a different guard result.
 
 Tied inputs competing at a shared source still use Quake's event arbitration.
 If X heads the queue and Stop behind it also matches X's source, arbitration
-can inspect Stop's ancestor guard while selecting X. That inspection can see
-the value before the regional exits. A subsequent dispatch of Stop at the
-head sees the finalized writes.
+can evaluate Stop's ancestor guard before the regional exits. If a third
+tied input outranks X at the shared source, arbitration can select Stop on
+that reading. The exits then run before Stop's effect. If Stop remains
+queued until it reaches the head, its guard sees the finalized writes.
 For a transition sourced inside a sibling that escapes the parallel state,
 its guard participates in the sibling selection. If it is selected, pending
 regional exits run before the escape effect. Cancelled timers do not hold

@@ -316,22 +316,29 @@ def test_cancelled_tied_timer_closes_the_checkpoint(
 
 
 @pytest.mark.parametrize(
-    ("inputs", "guard_reads"),
-    [(("B", "X", "Stop"), [0, 1]), (("B", "Stop", "X"), [1])],
+    ("inputs", "accept_value", "guard_reads", "stopped"),
+    [
+        (("B", "X", "Stop"), 1, [0, 1], True),
+        (("B", "Stop", "X"), 1, [1], True),
+        (("B", "X", "Stop", "Z"), 0, [0], True),
+        (("B", "X", "Z", "Stop"), 0, [0, 1], False),
+    ],
 )
 def test_shared_source_arbitration_with_a_pending_exit(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     inputs: tuple[str, ...],
+    accept_value: int,
     guard_reads: list[int],
+    stopped: bool,
 ) -> None:
     model = _load_inline_model(
         tmp_path,
         """package SharedSource {
             private import ScalarValues::*;
             calc def observe { in value : Integer; return : Integer; }
-            item def B; item def X; item def Stop;
+            item def B; item def X; item def Stop; item def Z;
             state def M {
                 attribute sequence : Integer := 0;
                 entry; then p;
@@ -344,14 +351,15 @@ def test_shared_source_arbitration_with_a_pending_exit(
                     state secondRegion {
                         exit assign sequence := sequence * 10 + 2;
                         entry; then w; state w; state busy;
+                        transition first w accept Z then busy;
                         transition first w accept X then busy;
                         transition first w accept Stop if false then busy;
                     }
                 }
                 state stopped;
-                transition first p accept Stop if observe(sequence) == 1 then stopped;
+                transition first p accept Stop if observe(sequence) == ACCEPT_VALUE then stopped;
             }
-        }""",
+        }""".replace("ACCEPT_VALUE", str(accept_value)),
     )
     support = tmp_path / "shared_source_probe.py"
     support.write_text(
@@ -373,8 +381,8 @@ def test_shared_source_arbitration_with_a_pending_exit(
         for line in capsys.readouterr().out.splitlines()
         if line.startswith("GUARD ")
     ] == guard_reads
-    assert "stopped" in runtime.configuration
-    assert runtime.context["sequence"] == 12
+    assert ("stopped" in runtime.configuration) == stopped
+    assert runtime.context["sequence"] == (12 if stopped else 1)
 
 
 def test_coordinator_receives_finalized_region_sends() -> None:
