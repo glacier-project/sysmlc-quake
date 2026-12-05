@@ -2,7 +2,6 @@ from pathlib import Path
 
 import pytest
 from sismic.clock import SimulatedClock
-from sismic.interpreter import Interpreter
 from sysmlc.semantics.statemachine.facts import (
     SignalTrigger,
     StateFact,
@@ -15,6 +14,7 @@ from sysmlc_quake.builder import SismicBuilder, build_statechart_artifact
 from sysmlc_quake.codegen import QuakeRenderNeeds
 from sysmlc_quake.coordinator import PartSystemCoordinator
 from sysmlc_quake.parts import build_part_system
+from sysmlc_quake.runtime import Interpreter
 
 FIXTURE = Path(__file__).parent / "fixtures" / "typed-dispatch"
 

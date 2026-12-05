@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from sismic.clock import SimulatedClock
-from sismic.interpreter import Interpreter
 from sysmlc.backends.base import OutputOptions
 from sysmlc.cli import _load_external_modules
 from sysmlc.errors import UnsupportedConstructError
@@ -26,6 +25,7 @@ from sysmlc_quake import (
 from sysmlc_quake.backend import QuakeBackend
 from sysmlc_quake.coordinator import PartSystemCoordinator
 from sysmlc_quake.parts import build_part_system
+from sysmlc_quake.runtime import Interpreter
 from tests import _load_inline_model
 
 if TYPE_CHECKING:
@@ -212,7 +212,7 @@ def test_written_yaml_and_companion_reload_in_a_clean_process(
         "import json, sys\n"
         "sys.path.insert(0, '.')\n"
         "from sismic.io import import_from_yaml\n"
-        "from sismic.interpreter import Interpreter\n"
+        "from sysmlc_quake.runtime import Interpreter\n"
         "import envelope_probe\n"
         "chart = import_from_yaml(filepath='SelfSend.yaml')\n"
         "interpreter = Interpreter(chart)\n"
@@ -363,7 +363,7 @@ def test_shadowing_attribute_model_reloads_from_yaml_in_a_clean_process(
         "import json, sys\n"
         "sys.path.insert(0, '.')\n"
         "from sismic.io import import_from_yaml\n"
-        "from sismic.interpreter import Interpreter\n"
+        "from sysmlc_quake.runtime import Interpreter\n"
         "chart = import_from_yaml(filepath='Machine.yaml')\n"
         "interpreter = Interpreter(chart)\n"
         "interpreter.execute()\n"

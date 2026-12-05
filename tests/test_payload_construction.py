@@ -4,7 +4,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from sismic.interpreter import Interpreter
 from sysmlc.cli import _load_external_modules
 from sysmlc.errors import UnsupportedConstructError
 from sysmlc.sysml.foreign_artifact.base import ForeignArtifact
@@ -13,6 +12,7 @@ from sysmlc.sysml.loading import load_model
 from sysmlc_quake import build_statechart
 from sysmlc_quake.coordinator import PartSystemCoordinator, StopReason
 from sysmlc_quake.parts import build_part_system
+from sysmlc_quake.runtime import Interpreter
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "payload-construction"
 EVALUATIONS = ForeignArtifact(FIXTURE / "payload_evaluations.py", "python")

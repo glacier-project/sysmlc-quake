@@ -2,10 +2,10 @@ from pathlib import Path
 
 import pytest
 import syside
-from sismic.interpreter import Interpreter
 from sysmlc.sysml.loading import load_model
 
 from sysmlc_quake.builder import build_statechart
+from sysmlc_quake.runtime import Interpreter
 
 FIXTURE = Path(__file__).parent / "fixtures" / "state-names"
 

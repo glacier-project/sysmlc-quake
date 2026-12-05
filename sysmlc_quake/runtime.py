@@ -1,0 +1,311 @@
+"""Sismic execution with logical arrivals and activation eligibility."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import isfinite
+from typing import TYPE_CHECKING, Any
+
+from sismic.code import PythonEvaluator
+from sismic.interpreter import Interpreter as SismicInterpreter
+from sismic.model import Event, InternalEvent, MicroStep, Statechart, Transition
+
+from sysmlc_quake.codegen import TICK_METADATA_KEY
+from sysmlc_quake.runtime_metadata import (
+    RUNTIME_CONTEXT_KEY,
+    read_runtime_metadata,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from sismic.clock import Clock
+    from sismic.model.elements import StateMixin
+
+Tag = tuple[float, int]
+
+
+@dataclass
+class _Arrival:
+    """An occurrence with an immutable arrival position and activation set."""
+
+    tag: Tag
+    order: int
+    event: Event
+    eligible: dict[str, int] | None = None
+    candidates: list[Transition] | None = None
+    dispatch_tag: Tag | None = None
+
+
+class _Evaluator(PythonEvaluator):
+    """Capture send phases before Sismic reports buffered notifications."""
+
+    def execute_on_entry(self, state: StateMixin) -> list[Event]:
+        interpreter = self._interpreter
+        interpreter._activate(state.name)
+        previous = interpreter._phase_tag
+        interpreter._phase_tag = interpreter._entry_tag
+        try:
+            return super().execute_on_entry(state)
+        finally:
+            interpreter._phase_tag = previous
+
+    def _execute_code(
+        self,
+        code: str | None,
+        *,
+        additional_context: Mapping[str, Any] | None = None,
+    ) -> list[Event]:
+        events = super()._execute_code(
+            code, additional_context=additional_context
+        )
+        for event in events:
+            if isinstance(event, InternalEvent):
+                self._interpreter._send_tags[id(event)] = (
+                    self._interpreter._phase_tag
+                )
+        return events
+
+
+class Interpreter(SismicInterpreter):
+    """Execute a Quake artifact, preserving logical arrival positions.
+
+    ``queue`` offers ordered arrivals. ``queue_at`` supplies explicit
+    (elapsed seconds, microstep) positions, including genuine ties. A state's
+    target activation follows its departure by one microstep. Own-port sends
+    arrive after their sending phase without advancing elapsed time.
+
+    Sismic still evaluates actions, selects same-event hierarchical conflicts,
+    applies transitions, stabilizes configurations and checks contracts.
+    """
+
+    def __init__(
+        self,
+        statechart: Statechart,
+        *,
+        initial_context: Mapping[str, Any] | None = None,
+        clock: Clock | None = None,
+        ignore_contract: bool = False,
+    ) -> None:
+        """Initialize an executor for a generated or imported Quake chart.
+
+        Args:
+            statechart: The generated or Sismic-imported statechart.
+            initial_context: Additional model context, including routing.
+            clock: Elapsed-time clock, defaulting to Sismic's simulated clock.
+            ignore_contract: Disable Sismic contract checking when true.
+
+        Raises:
+            ValueError: If the artifact runtime metadata is unsupported.
+        """
+        self._runtime_metadata = read_runtime_metadata(statechart)
+        self._arrivals: list[_Arrival] = []
+        self._order = 0
+        self._cursor: Tag = (clock.time if clock is not None else 0, 0)
+        self._phase_tag = self._cursor
+        self._entry_tag = self._cursor
+        self._send_tags: dict[int, Tag] = {}
+        self._generations: dict[str, int] = {}
+        self._activation_tags: dict[str, Tag] = {}
+        self._selected: _Arrival | None = None
+        self._ordered_positions: dict[float, int] = {}
+        self._own_positions: dict[float, int] = {}
+        super().__init__(
+            statechart,
+            evaluator_klass=_Evaluator,
+            initial_context={
+                **(initial_context or {}),
+                RUNTIME_CONTEXT_KEY: True,
+            },
+            clock=clock,
+            ignore_contract=ignore_contract,
+        )
+
+    @property
+    def logical_tag(self) -> Tag:
+        """Position reached by execution, independently of elapsed time."""
+        return self._cursor
+
+    def activation_tag(self, state: str) -> Tag:
+        """Return the logical start of a state's latest activation."""
+        return self._activation_tags[state]
+
+    def queue_at(
+        self, time: float, microstep: int, *events: str | Event
+    ) -> Interpreter:
+        """Offer events at an explicit logical position, with ties preserved.
+
+        Args:
+            time: Nonnegative finite elapsed seconds of arrival.
+            microstep: Nonnegative logical position at that clock reading.
+            *events: Events arriving together, with payloads unchanged.
+
+        Returns:
+            This interpreter, for chaining.
+
+        Raises:
+            ValueError: If the position is invalid or precedes execution.
+        """
+        tag = (time, microstep)
+        if (
+            not isfinite(time)
+            or time < 0
+            or not isinstance(microstep, int)
+            or microstep < 0
+            or tag < self._cursor
+        ):
+            raise ValueError("Arrival must not precede the logical cursor")
+        for event in events:
+            self._append(Event(event) if isinstance(event, str) else event, tag)
+        return self
+
+    def pending_times(self) -> tuple[float, ...]:
+        """Return scheduled times after discarding obsolete timer instances."""
+        self._arrivals[:] = [
+            arrival for arrival in self._arrivals if not self._stale(arrival)
+        ]
+        return tuple(arrival.tag[0] for arrival in self._arrivals)
+
+    def _stale(self, arrival: _Arrival) -> bool:
+        metadata = getattr(arrival.event, TICK_METADATA_KEY, None)
+        if metadata is None:
+            return False
+        source, counter = metadata
+        return (
+            source not in self._configuration
+            or arrival.event.n != self.context[counter]
+        )
+
+    def _append(self, event: Event, tag: Tag) -> None:
+        self._arrivals.append(_Arrival(tag, self._order, event))
+        self._order += 1
+        self._arrivals.sort(key=lambda arrival: (arrival.tag, arrival.order))
+
+    def _queue_event(self, event: Event) -> None:
+        if isinstance(event, InternalEvent):
+            phase = self._send_tags.pop(id(event), self._phase_tag)
+            delay = getattr(event, "delay", 0)
+            if getattr(event, TICK_METADATA_KEY, None) is not None:
+                tag = (phase[0] + delay, 0) if delay else phase
+            else:
+                time = phase[0] + delay
+                microstep = 0 if delay else phase[1] + 1
+                # Preserve actual sequential sends, including repeated sends,
+                # without turning them into an unordered payload collision.
+                microstep = max(
+                    microstep, self._own_positions.get(time, -1) + 1
+                )
+                self._own_positions[time] = microstep
+                tag = (time, microstep)
+        else:
+            time = self.clock.time + getattr(event, "delay", 0)
+            minimum = self._cursor[1] if time == self._cursor[0] else 0
+            microstep = max(minimum, self._ordered_positions.get(time, -1) + 1)
+            self._ordered_positions[time] = microstep
+            tag = (time, microstep)
+        self._append(event, tag)
+
+    def _activate(self, state: str) -> None:
+        self._generations[state] = self._generations.get(state, 0) + 1
+        self._activation_tags[state] = self._entry_tag
+
+    def _freeze_arrivals(self, tag: Tag) -> None:
+        for arrival in self._arrivals:
+            if arrival.tag <= tag and arrival.eligible is None:
+                arrival.eligible = {
+                    state: self._generations[state]
+                    for state in self._configuration
+                    if self._activation_tags[state] <= arrival.tag
+                }
+
+    def _eligible_states(self, arrival: _Arrival) -> set[str]:
+        assert arrival.eligible is not None
+        return {
+            state
+            for state, generation in arrival.eligible.items()
+            if state in self._configuration
+            and self._generations[state] == generation
+        }
+
+    def _select_event(self, *, consume: bool = False) -> Event | None:
+        if self._selected is None:
+            return None
+        arrival = self._selected
+        if consume:
+            self._arrivals.remove(arrival)
+            self._selected = None
+        return arrival.event
+
+    def _compute_steps(self) -> list[MicroStep]:
+        if self.time > self._cursor[0]:
+            self._cursor = (self.time, 0)
+        if not self._initialized:
+            self._phase_tag = self._entry_tag = self._cursor
+            return super()._compute_steps()
+
+        automatic = super()._select_transitions(None, self._configuration)
+        if automatic:
+            self._freeze_arrivals(self._cursor)
+            self._phase_tag = self._cursor
+            self._entry_tag = (self._cursor[0], self._cursor[1] + 1)
+            return self._create_steps(None, self._sort_transitions(automatic))
+
+        self.pending_times()
+        if not self._arrivals or self._arrivals[0].tag[0] > self.time:
+            return []
+        tag = self._arrivals[0].tag
+        self._freeze_arrivals(tag)
+        group = [arrival for arrival in self._arrivals if arrival.tag == tag]
+        candidates: list[tuple[_Arrival, list[Transition]]] = []
+        for arrival in group:
+            eligible = self._eligible_states(arrival)
+            if arrival.candidates is None:
+                arrival.dispatch_tag = max(self._cursor, tag)
+                arrival.candidates = super()._select_transitions(
+                    arrival.event, eligible
+                )
+            candidates.append(
+                (
+                    arrival,
+                    [t for t in arrival.candidates if t.source in eligible],
+                )
+            )
+        # Compare declaration priorities only at a common source. Unrelated
+        # regions retain arrival order and Sismic's hierarchy rules.
+        ranks: dict[str, int] = {}
+        owners: dict[tuple[str, int], _Arrival] = {}
+        for arrival, transitions in candidates:
+            for transition in transitions:
+                key = (transition.source, transition.priority)
+                if key in owners and owners[key] is not arrival:
+                    raise ValueError(
+                        "Unordered simultaneous payloads enabling the same "
+                        "declaration are not supported; supply arrival order"
+                    )
+                owners[key] = arrival
+                ranks[transition.source] = max(
+                    ranks.get(transition.source, transition.priority),
+                    transition.priority,
+                )
+        chosen, transitions = candidates[0]
+        for arrival, possible in candidates:
+            winning = [t for t in possible if t.priority == ranks[t.source]]
+            if winning:
+                chosen, transitions = arrival, winning
+                break
+        self._selected = chosen
+        assert chosen.dispatch_tag is not None
+        self._phase_tag = chosen.dispatch_tag
+        self._cursor = max(self._cursor, self._phase_tag)
+        self._entry_tag = (self._phase_tag[0], self._phase_tag[1] + 1)
+        if not transitions:
+            return [MicroStep(event=chosen.event)]
+        return self._create_steps(
+            chosen.event, self._sort_transitions(transitions)
+        )
+
+    def _apply_step(self, step: MicroStep) -> MicroStep:
+        result = super()._apply_step(step)
+        if step.entered_states:
+            self._cursor = max(self._cursor, self._entry_tag)
+        return result

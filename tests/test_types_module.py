@@ -4,7 +4,6 @@ import sys
 from typing import TYPE_CHECKING
 
 import pytest
-from sismic.interpreter import Interpreter
 from sysmlc.backends import OutputOptions
 from sysmlc.cli import _load_external_module
 from sysmlc.errors import UnsupportedConstructError
@@ -17,6 +16,7 @@ from sysmlc_quake.backend import QuakeBackend
 from sysmlc_quake.builder import build_statechart_artifact
 from sysmlc_quake.parts import QuakePartSystem, build_part_system
 from sysmlc_quake.runner import run_state_def
+from sysmlc_quake.runtime import Interpreter
 from tests import _load_inline_model
 
 if TYPE_CHECKING:
@@ -214,7 +214,7 @@ def test_statechart_artifact_owns_generated_types_module(
         "    x: float = 1.0\n"
         '    label: str = "origin"\n'
     )
-    assert artifact.statechart.preamble.splitlines() == [
+    assert artifact.statechart.preamble.splitlines()[4:] == [
         "from math import cos as _cos, sin as _sin, tan as _tan",
         "from TypedState_Machine_types import Point",
         'point = Point(x=1.0, label="origin")',

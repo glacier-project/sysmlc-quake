@@ -62,6 +62,7 @@ from sysmlc_quake.codegen import (
     payload_reader_lines,
     types_module_for,
 )
+from sysmlc_quake.runtime_metadata import runtime_preamble
 
 if TYPE_CHECKING:
     from sysmlc.sysml.foreign_artifact.base import ForeignArtifact
@@ -313,7 +314,10 @@ class SismicBuilder:
         if imports:
             self._preamble[0:0] = imports
         statechart = self._assemble(
-            Statechart(name=self._name, preamble="\n".join(self._preamble))
+            Statechart(
+                name=self._name,
+                preamble=runtime_preamble() + "\n" + "\n".join(self._preamble),
+            )
         )
         for event_name, port in sorted(self._needs.undeliverable_sends):
             logger.warning(
@@ -337,7 +341,7 @@ class SismicBuilder:
         groups: dict[tuple[str, str], list[int]] = {}
         for index, transition in enumerate(self._transition_facts):
             trigger = transition.trigger
-            if isinstance(trigger, SignalTrigger):
+            if isinstance(trigger, (SignalTrigger, AfterTrigger, AtTrigger)):
                 groups.setdefault((transition.source, "signal"), []).append(
                     index
                 )
@@ -1101,7 +1105,7 @@ def build_statechart(
             where such a send is dropped.
 
     Returns:
-        A sismic ``Statechart`` ready to feed into ``Interpreter``.
+        A sismic ``Statechart`` for ``sysmlc_quake.runtime.Interpreter``.
     """
     artifact = build_statechart_artifact(
         model,

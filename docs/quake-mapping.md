@@ -4,6 +4,62 @@ How each SysML v2 state-machine construct is translated into an executable
 [sismic](https://sismic.readthedocs.io/) statechart, and how a top-level
 `part` usage becomes a coordinated system of statecharts (Section 5).
 
+## Logical event delivery
+
+Execute generated statecharts with `sysmlc_quake.runtime.Interpreter` (also
+exported as `sysmlc_quake.Interpreter`). The CLI, standalone runner and part
+coordinator use this executor. Artifacts retain Sismic's YAML schema: load
+them with `sismic.io.import_from_yaml`, make any generated Python companion
+module importable, then construct the Quake interpreter. A versioned preamble
+comment survives serialization. The preamble rejects stock Sismic execution
+so an exported artifact cannot silently acquire different delivery semantics.
+
+An arrival position is `(elapsed_seconds, microstep)`. Numeric timestamp
+equality alone does not imply a tie. `queue("First", "Second")` offers ordered
+occurrences; `queue_at(1.0, 0, "First", "Second")` explicitly offers a tie.
+`queue_at(1.0, 1, "Go")` offers a later arrival without advancing elapsed time.
+Use the artifact's `resolve_external` and `payload_event` helpers for named
+channels and payloads, just as with ordinary `queue`. A queued `Event` delay
+is relative to the host clock; an explicit `queue_at` position is absolute
+and takes precedence over any delay field in the event.
+
+The host must finish offering all occurrences at a logical position before
+executing that position. It cannot retroactively add an arrival before the
+interpreter's `logical_tag`. `run_to_quiescence` advances a shared simulated
+clock to the next scheduled elapsed time; `execute`/`execute_once` process
+available work at the supplied clock reading. Neither requires an epsilon
+delay for zero-time internal work.
+
+The target activation of a transition starts one microstep after departure.
+Startup enters the initial configuration at microstep zero. An input may be
+accepted at its source activation's start position. Its original position
+and eligible activation identities survive delayed processing, so an input
+offered with A's departure cannot later trigger newly entered B or a fresh
+activation of A. Nested and independent parallel source activations use the
+same identity check; this does not implement a general subtree-retention
+policy.
+
+At a real tie, enabled signal and timer alternatives at one source compete
+by declaration order. Earlier false guards permit later enabled alternatives.
+Selection uses Sismic's existing same-event hierarchy and parallel conflict
+rules. Input FIFO order is preserved and is never reinterpreted as a tied
+batch. Two tied payloads enabling the same declaration raise a diagnostic;
+their ordering has no supported contract. Trace order among declined tied
+occurrences is not a modeled ordering guarantee.
+
+Own-port sends arrive at a later logical position than their sending phase.
+An exit/effect send may arrive with target entry; an entry send arrives after
+that activation position. Payloads are sampled when the send executes. The
+executor records the phase while action code runs, because Sismic can report
+an `event sent` notification after entry even for an effect send. Sequential
+own sends retain execution order. This does not define a cross-target
+repeated-send collision policy or a queue-capacity limit.
+
+Declined events are consumed once; stale timers cannot target a new source
+activation. General busy-subtree settlement, queue capacity, repeated-send
+collisions and competing parallel departures remain separate policies.
+This runtime change does not establish a new parallel initialization order.
+
 ## Support at a glance
 
 Status of the constructs discussed here, implemented and planned. **Done**:

@@ -1,0 +1,144 @@
+package Delivery {
+    private import ScalarValues::*;
+    private import SI::*;
+    item def Go;
+    item def Ext;
+    item def Stop;
+    item def Reset;
+    item def Data { attribute value : Integer; }
+
+    state def Boundary {
+        entry; then a;
+        state a; state b; state c;
+        transition first a accept after 1 [s] then b;
+        transition first b accept Go then c;
+    }
+    state def TimerFirst {
+        entry; then a;
+        state a; state b; state c; state d;
+        transition first a accept after 1 [s] then b;
+        transition first a accept Go then d;
+        transition first b accept Go then c;
+    }
+    state def SignalFirst {
+        entry; then a;
+        state a; state b; state c; state d;
+        transition first a accept Go then d;
+        transition first a accept after 1 [s] then b;
+        transition first b accept Go then c;
+    }
+    state def FalseTimerFirst {
+        entry; then a;
+        state a; state b; state d;
+        transition first a accept after 1 [s] if false then b;
+        transition first a accept Go then d;
+    }
+    state def FalseSignalFirst {
+        entry; then a;
+        state a; state b; state d;
+        transition first a accept Go if false then d;
+        transition first a accept after 1 [s] then b;
+    }
+    state def Startup {
+        entry; then a;
+        state a; state c;
+        transition first a accept Go then c;
+    }
+    state def SelfExit {
+        port own;
+        entry; then a;
+        state a { exit send new Go() to own; }
+        state b; state c;
+        transition first a accept Ext then b;
+        transition first b accept Go then c;
+    }
+    state def SelfEffect {
+        port own;
+        entry; then a;
+        state a; state b; state c;
+        transition first a accept Ext do send new Go() to own then b;
+        transition first b accept Go then c;
+    }
+    state def SelfEntry {
+        port own;
+        entry; then a;
+        state a;
+        state b { entry send new Go() to own; }
+        state c;
+        transition first a accept Ext then b;
+        transition first b accept Go then c;
+    }
+    state def SelfGoFirst {
+        port own;
+        entry; then a;
+        state a; state b; state c; state d;
+        transition first a accept Ext do send new Go() to own then b;
+        transition first b accept Go then c;
+        transition first b accept Stop then d;
+    }
+    state def SelfStopFirst {
+        port own;
+        entry; then a;
+        state a; state b; state c; state d;
+        transition first a accept Ext do send new Go() to own then b;
+        transition first b accept Stop then d;
+        transition first b accept Go then c;
+    }
+    state def Payload {
+        port own;
+        attribute sourceValue : Integer := 42;
+        attribute received : Integer := 0;
+        entry; then a;
+        state a;
+        state b { entry assign sourceValue := 99; }
+        state c;
+        transition first a accept Ext
+            do send new Data(value=sourceValue) to own then b;
+        transition first b accept data : Data
+            do assign received := data.value then c;
+    }
+    state def Reentry {
+        entry; then a;
+        state a; state d;
+        transition first a accept Reset then a;
+        transition first a accept Go then d;
+    }
+    state def TimerReplacement {
+        entry; then a;
+        state a; state b;
+        transition first a accept Reset then a;
+        transition first a accept after 1 [s] then b;
+    }
+    state def Declined {
+        attribute ready : Boolean := false;
+        entry; then a;
+        state a; state b;
+        transition first a accept Go if ready then b;
+    }
+    state def Nested {
+        entry; then p;
+        state p {
+            entry; then a;
+            state a; state b; state c;
+            transition first a accept after 1 [s] then b;
+            transition first b accept Go then c;
+        }
+    }
+    state def Parallel {
+        entry; then p;
+        state p parallel {
+            state left {
+                entry; then a;
+                state a; state b; state c;
+                transition first a accept after 1 [s] then b;
+                transition first b accept Go then c;
+            }
+            state right {
+                entry; then a;
+                state a; state b; state c;
+                transition first a accept after 1 [s] then b;
+                transition first b accept Go then c;
+            }
+        }
+    }
+}
