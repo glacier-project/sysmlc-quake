@@ -16,7 +16,7 @@ def ordered_initial_step(
     chart: Statechart,
     active: Collection[str],
     region_children: Mapping[str, Sequence[str]],
-    completed_parents: Collection[str] = (),
+    completed_parents: Collection[str],
 ) -> MicroStep | None:
     """Choose one initial entry under an active parallel state.
 

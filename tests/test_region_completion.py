@@ -166,7 +166,7 @@ def test_tied_sibling_inputs_finalize_in_declaration_order(
         import_from_yaml(export_to_yaml(chart)) if roundtrip else chart
     )
     runtime.execute()
-    runtime.queue_at(1, 0, *inputs)
+    runtime.queue_at(1, 0, *inputs, "Unused")
     runtime.clock.time = 1
     runtime.execute()
     assert runtime.context["sequence"] == 12
@@ -180,8 +180,10 @@ def test_tied_sibling_inputs_finalize_in_declaration_order(
         (("B", "Stop", "A"), False, 99, [8, 2, 32, 10, 21], False),
         (("B", "Stop", "A"), False, 32, [8, 2, 32, 21], True),
         (("B", "A"), True, 32, [8, 2, 52, 10, 21], False),
+        (("B", "Escape"), False, 32, [8, 30, 2, 21, 71], True),
     ],
 )
+@pytest.mark.parametrize("roundtrip", [False, True], ids=["built", "yaml"])
 def test_tied_input_guard_and_exit_effects(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -191,13 +193,14 @@ def test_tied_input_guard_and_exit_effects(
     guard: int,
     marks: list[int],
     stopped: bool,
+    roundtrip: bool,
 ) -> None:
     model = _load_inline_model(
         tmp_path,
         f"""package Boundary {{
             private import ScalarValues::*;
             calc def record {{ in value : Integer; return : Integer; }}
-            item def A; item def B; item def Stop;
+            item def A; item def B; item def Stop; item def Escape;
             state def M {{
                 attribute sequence : Integer := 0;
                 attribute enabled : Boolean := false;
@@ -207,6 +210,8 @@ def test_tied_input_guard_and_exit_effects(
                         exit assign sequence := record(sequence * 10 + 1);
                         entry; then w; state w;
                         transition first w accept A if enabled and record(10) == 10 then done;
+                        transition first w accept Escape if record(sequence + 30) == 30
+                            do assign sequence := record(sequence + 50) then stopped;
                     }}
                     state secondRegion {{
                         exit assign sequence := record(sequence * 10 + 2);
@@ -232,10 +237,11 @@ def test_tied_input_guard_and_exit_effects(
         "    return value\n"
     )
     monkeypatch.syspath_prepend(tmp_path)
+    chart = build_statechart(
+        model, "Boundary::M", external=[ForeignArtifact(support, "python")]
+    )
     runtime = Interpreter(
-        build_statechart(
-            model, "Boundary::M", external=[ForeignArtifact(support, "python")]
-        )
+        import_from_yaml(export_to_yaml(chart)) if roundtrip else chart
     )
     runtime.execute()
     runtime.queue_at(1, 0, *inputs)
@@ -247,6 +253,66 @@ def test_tied_input_guard_and_exit_effects(
         if line.startswith("MARK ")
     ] == marks
     assert ("stopped" in runtime.configuration) == stopped
+
+
+@pytest.mark.parametrize("recipient", ["sibling", "ancestor", "none"])
+def test_cancelled_tied_timer_closes_the_checkpoint(
+    tmp_path: Path, recipient: str
+) -> None:
+    model = _load_inline_model(
+        tmp_path,
+        """package Cancelled {
+            private import ScalarValues::*; private import SI::*;
+            item def B; item def Observe; item def Stop; item def Notice;
+            state def M {
+                attribute sequence : Integer := 0;
+                attribute seen : Integer := -1;
+                port own;
+                entry; then p;
+                state p parallel {
+                    state firstRegion {
+                        exit action {
+                            assign sequence := 1;
+                            send new Notice() to own;
+                        }
+                        entry; then w; state w;
+                        transition first w accept B then done;
+                    }
+                    state secondRegion {
+                        entry; then w; state w; state y;
+                        transition first w accept B then y;
+                        transition first w accept after 1 [s] then y;
+                    }
+                    state observer {
+                        entry; then w; state w; state observed;
+                        transition first w accept Observe
+                            do assign seen := sequence then observed;
+                    }
+                    state listener {
+                        entry; then w; state w; state notified;
+                        transition first w accept Notice then notified;
+                    }
+                }
+                state stopped;
+                transition first p accept Stop if sequence == 1 then stopped;
+            }
+        }""",
+    )
+    runtime = Interpreter(build_statechart(model, "Cancelled::M"))
+    # B comes before the equal-tag timer armed by initialization. Its
+    # broadcast both completes the first region and cancels that timer.
+    runtime.queue_at(1, 0, "B")
+    if recipient != "none":
+        runtime.queue_at(1, 1, "Observe" if recipient == "sibling" else "Stop")
+    runtime.execute()
+    runtime.clock.time = 1
+    runtime.execute()
+    assert runtime.context["sequence"] == 1
+    if recipient == "ancestor":
+        assert "stopped" in runtime.configuration
+    else:
+        assert runtime.activation_tag("p::listener::notified") == (1, 3)
+        assert runtime.context["seen"] == (1 if recipient == "sibling" else -1)
 
 
 def test_coordinator_receives_finalized_region_sends() -> None:

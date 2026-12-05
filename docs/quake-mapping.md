@@ -491,6 +491,10 @@ ancestor closes the pending checkpoint before that guard runs, even if the
 guard declines. For example, with inputs B, Stop, A at one tag, Stop can
 observe B's region exit before A has been dispatched. Foundation event
 eligibility and transition effects retain their sequential dispatch order.
+For a transition sourced inside a sibling that escapes the parallel state,
+its guard participates in the sibling selection. If it is selected, pending
+regional exits run before the escape effect. Cancelled timers do not hold
+regional exits past their checkpoint.
 Rosetta can retain an ancestor input until its children settle, leading to a
 different guard result in this case.
 

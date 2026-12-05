@@ -127,6 +127,7 @@ class Interpreter(SismicInterpreter):
         }
         self._completed_parents: set[str] = set()
         self._ready_regions: dict[str, dict[str, str]] = {}
+        self._checkpoint_input: Tag | None = None
         self._arrivals: list[_Arrival] = []
         self._order = 0
         self._cursor: Tag = (clock.time if clock is not None else 0, 0)
@@ -345,6 +346,21 @@ class Interpreter(SismicInterpreter):
 
     def _compute_steps(self) -> list[MicroStep]:
         self._own_positions.clear()
+        if self._ready_regions:
+            # A selected transition can cancel a timer that was tied with
+            # its input. Decide against the live queue before reading guards.
+            while self._arrivals and self._stale(self._arrivals[0]):
+                self._arrivals.pop(0)
+            head = self._arrivals[0] if self._arrivals else None
+            due: list[MicroStep] = [
+                self._finalize_regions(parent, self._entry_tag)
+                for parent in list(self._ready_regions)
+                if head is None
+                or head.tag != self._checkpoint_input
+                or self._addresses_ancestor(head, parent)
+            ]
+            if due:
+                return due
         previous_tag = self.logical_tag
         steps = self._select_steps()
         if not self._region_finals:
@@ -394,15 +410,18 @@ class Interpreter(SismicInterpreter):
             )
             - self._ready_regions[parent].keys()
         )
-        if not remaining:
-            return False
+        if remaining:
+            self._checkpoint_input = chosen.tag
+        return bool(remaining)
+
+    def _addresses_ancestor(self, arrival: _Arrival, parent: str) -> bool:
         # Inspect the incoming occurrence's eligible sources, without
         # evaluating its guard. An intervening ancestor input observes the
         # exits already due even when its own guard subsequently declines.
-        eligible = self._eligible_states(following)
+        eligible = self._eligible_states(arrival)
         ancestors = {parent, *self.statechart.ancestors_for(parent)}
-        return not any(
-            t.event == following.event.name
+        return any(
+            t.event == arrival.event.name
             and t.source in eligible
             and t.source in ancestors
             for t in self.statechart.transitions
