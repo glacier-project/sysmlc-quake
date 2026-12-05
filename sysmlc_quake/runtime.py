@@ -9,7 +9,14 @@ from typing import TYPE_CHECKING, Any
 
 from sismic.code import PythonEvaluator
 from sismic.interpreter import Interpreter as SismicInterpreter
-from sismic.model import Event, InternalEvent, MicroStep, Statechart, Transition
+from sismic.model import (
+    Event,
+    FinalState,
+    InternalEvent,
+    MicroStep,
+    Statechart,
+    Transition,
+)
 
 from sysmlc_quake.codegen import TICK_METADATA_KEY
 from sysmlc_quake.parallel_entry import ordered_initial_step
@@ -37,6 +44,15 @@ class _Arrival:
     event: Event
     eligible: dict[str, int] | None = None
     dispatch_tag: Tag | None = None
+
+
+class _RegionExits(MicroStep):
+    """Exit ready siblings after their selected transitions stabilize."""
+
+    def __init__(self, parent: str, exited_states: list[str], tag: Tag) -> None:
+        super().__init__(exited_states=exited_states)
+        self.parent = parent
+        self.tag = tag
 
 
 class _Evaluator(PythonEvaluator):
@@ -101,6 +117,17 @@ class Interpreter(SismicInterpreter):
             ValueError: If the artifact runtime metadata is unsupported.
         """
         self._runtime_metadata = read_runtime_metadata(statechart)
+        regions = self._runtime_metadata["region_children"]
+        self._region_finals = {
+            child: region
+            for siblings in regions.values()
+            for region in siblings
+            for child in statechart.children_for(region)
+            if isinstance(statechart.state_for(child), FinalState)
+        }
+        self._completed_parents: set[str] = set()
+        self._ready_regions: dict[str, dict[str, str]] = {}
+        self._checkpoint_input: Tag | None = None
         self._arrivals: list[_Arrival] = []
         self._order = 0
         self._cursor: Tag = (clock.time if clock is not None else 0, 0)
@@ -301,12 +328,110 @@ class Interpreter(SismicInterpreter):
         regions = self._runtime_metadata["region_children"]
         if regions:
             active = names if isinstance(names, set) else set(names)
-            step = ordered_initial_step(self.statechart, active, regions)
+            step = ordered_initial_step(
+                self.statechart, active, regions, self._completed_parents
+            )
+            if self._completed_parents and step is None:
+                # An exhausted parallel state stays available for its join
+                # or a later parent departure. Its regions have exited.
+                leaves = set(self.statechart.leaf_for(active))
+                root = self.statechart.root
+                if root in leaves and root in self._completed_parents:
+                    return MicroStep(exited_states=[root])
+                return super()._create_stabilization_step(
+                    leaves - self._completed_parents
+                )
             return step or super()._create_stabilization_step(active)
         return super()._create_stabilization_step(names)
 
     def _compute_steps(self) -> list[MicroStep]:
         self._own_positions.clear()
+        if self._ready_regions:
+            # A selected transition can cancel a timer that was tied with
+            # its input. Decide against the live queue before reading guards.
+            head = (
+                self._arrivals[0]
+                if self.next_event_time() is not None
+                else None
+            )
+            due: list[MicroStep] = [
+                self._finalize_regions(parent, self._entry_tag)
+                for parent in list(self._ready_regions)
+                if head is None
+                or head.tag != self._checkpoint_input
+                or self._addresses_ancestor(head, parent)
+            ]
+            if due:
+                return due
+        previous_tag = self.logical_tag
+        steps = self._select_steps()
+        if not self._region_finals:
+            return steps
+        earlier: list[MicroStep] = []
+        if self._ready_regions:
+            # Keep the actual selection and its guard results. An automatic
+            # round starts a new checkpoint. A transition that leaves the
+            # parallel subtree must also finish its pending regions first.
+            departing = {s for step in steps for s in step.exited_states}
+            for parent in list(self._ready_regions):
+                if self._selected is None or not departing.isdisjoint(
+                    self._ready_regions[parent]
+                ):
+                    earlier.append(self._finalize_regions(parent, previous_tag))
+            if earlier:
+                # Sismic consumes the event on the first step of a selection.
+                if steps:
+                    earlier[0].event = steps[0].event
+                removed = {s for step in earlier for s in step.exited_states}
+                for step in steps:
+                    step.exited_states[:] = [
+                        s for s in step.exited_states if s not in removed
+                    ]
+        for step in steps:
+            for name in step.entered_states:
+                region = self._region_finals.get(name)
+                if region is not None:
+                    parent = self.statechart.parent_for(region)
+                    assert parent is not None
+                    self._ready_regions.setdefault(parent, {})[region] = name
+        for parent in list(self._ready_regions):
+            if not self._awaits_tied_sibling(parent):
+                steps.append(self._finalize_regions(parent, self._entry_tag))
+        return earlier + steps if earlier else steps
+
+    def _awaits_tied_sibling(self, parent: str) -> bool:
+        chosen = self._selected
+        if chosen is None:
+            return False
+        following = next((a for a in self._arrivals if a is not chosen), None)
+        if following is None or following.tag != chosen.tag:
+            return False
+        remaining = (
+            self._configuration.intersection(
+                self._runtime_metadata["region_children"][parent]
+            )
+            - self._ready_regions[parent].keys()
+        )
+        if remaining:
+            self._checkpoint_input = chosen.tag
+        return bool(remaining)
+
+    def _addresses_ancestor(self, arrival: _Arrival, parent: str) -> bool:
+        # Inspect the incoming occurrence's eligible sources, without
+        # evaluating its guard. An intervening ancestor input observes the
+        # exits already due even when its own guard subsequently declines.
+        ancestors = {parent, *self.statechart.ancestors_for(parent)}
+        return not ancestors.isdisjoint(self._matching_sources(arrival))
+
+    def _finalize_regions(self, parent: str, tag: Tag) -> _RegionExits:
+        finals = self._ready_regions.pop(parent)
+        exited = []
+        for region in self._runtime_metadata["region_children"][parent]:
+            if region in finals:
+                exited.extend((finals[region], region))
+        return _RegionExits(parent, exited, tag)
+
+    def _select_steps(self) -> list[MicroStep]:
         if self.time > self._cursor[0]:
             self._ordered_positions.pop(self._cursor[0], None)
             self._cursor = (self.time, 0)
@@ -412,7 +537,19 @@ class Interpreter(SismicInterpreter):
     def _apply_step(self, step: MicroStep) -> MicroStep:
         if step.transition is not None:
             self._own_positions.clear()
-        result = super()._apply_step(step)
+        phase = self._phase_tag
+        if isinstance(step, _RegionExits):
+            self._phase_tag = step.tag
+        try:
+            result = super()._apply_step(step)
+        finally:
+            self._phase_tag = phase
+        if self._completed_parents:
+            self._completed_parents.difference_update(step.exited_states)
+        if isinstance(step, _RegionExits):
+            siblings = self._runtime_metadata["region_children"][step.parent]
+            if self._configuration.isdisjoint(siblings):
+                self._completed_parents.add(step.parent)
         if step.entered_states:
             self._cursor = max(self._cursor, self._entry_tag)
         return result

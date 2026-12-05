@@ -474,6 +474,43 @@ This profile choice orders initialization where effects are observable.
 SysML permits concurrent regional progress, and independent state notifications
 can interleave across targets.
 
+An explicit transition to a region's own `done` makes that region ready to
+exit (execution profile P03/P04). At each automatic round, Quake applies
+all selected transitions and their initial descents before running the
+ready siblings' exit actions in declaration order. A broadcast selected
+in multiple regions has the same checkpoint. If a later-declared region
+finishes one automatic transition earlier, it exits in that earlier round,
+even at the same clock reading. Its siblings continue running.
+
+Separate inputs already queued at one logical tag can also complete sibling
+regions together. Quake dispatches those occurrences sequentially. Once a
+region reaches its final state, its exit can wait for the other tied inputs.
+An enabled automatic round starts a new checkpoint. A false automatic guard
+does not. When the next occurrence in the queue has an eligible source at
+the parallel state or its ancestor, Quake closes the pending checkpoint
+before evaluating that occurrence, even if the guard declines. For example,
+with inputs B, Stop, A at one tag, Stop can observe B's region exit before
+A has been dispatched. Rosetta can retain Stop until its children settle,
+leading to a different guard result.
+
+Tied inputs competing at a shared source still use Quake's event arbitration.
+If X heads the queue and Stop behind it also matches X's source, arbitration
+can evaluate Stop's ancestor guard before the regional exits. If a third
+tied input outranks X at the shared source, arbitration can select Stop on
+that reading. The exits then run before Stop's effect. If Stop remains
+queued until it reaches the head, its guard sees the finalized writes.
+For a transition sourced inside a sibling that escapes the parallel state,
+its guard participates in the sibling selection. If it is selected, pending
+regional exits run before the escape effect. Cancelled timers do not hold
+regional exits past their checkpoint.
+
+The interpreter uses the chart's scoped final states and the ordered region
+names carried in YAML. It exits each ready final state and its owning region
+through Sismic, so the region's exit action, postconditions and sends run
+once per activation. The parent can observe those writes in its join guard.
+An exhausted parallel root exits after its regions. A nested parallel state
+can wait for a later departure after its regions have exited.
+
 ```sysml
 state def MachineParallel parallel {
     state lights {
