@@ -34,8 +34,9 @@ def model() -> syside.Model:
         (("zFirst", "aSecond"), False, 1234),
         (("zFirst", "aSecond"), True, 2143),
         (("aFirst", "zSecond"), False, 1234),
+        (("aFirst", "zSecond"), True, 2143),
     ],
-    ids=["declared", "swapped", "renamed"],
+    ids=["declared", "swapped", "renamed", "renamed-swapped"],
 )
 def test_parallel_initialization(
     tmp_path: Path,
@@ -136,9 +137,14 @@ def test_cli_runs_parallel_entry(capsys: pytest.CaptureFixture[str]) -> None:
     assert capsys.readouterr().out.count("Reading(value=123456)") == 2
 
 
-def test_timer_reads_delay_when_its_owner_enters(model: syside.Model) -> None:
+@pytest.mark.parametrize("roundtrip", [False, True], ids=["built", "yaml"])
+def test_timer_reads_delay_when_its_owner_enters(
+    model: syside.Model, roundtrip: bool
+) -> None:
     chart = build_statechart(model, "EntryTimer::Machine")
-    runtime = Interpreter(import_from_yaml(export_to_yaml(chart)))
+    if roundtrip:
+        chart = import_from_yaml(export_to_yaml(chart))
+    runtime = Interpreter(chart)
     runtime.execute()
     runtime.clock.time = 0.0009
     runtime.execute()

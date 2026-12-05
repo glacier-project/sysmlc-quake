@@ -461,12 +461,12 @@ a shared sequence on entry and their initial children append 3 and 4. The
 sequence is 1234. Swapping the two region declarations gives 2143, even if
 the state names stay the same.
 
-On each activation the Quake interpreter enters the direct regions in
-declaration order. Each runs its own entry and finite `do` before an initial
-descendant enters. The interpreter then visits the regions' initial subtrees
+When a parallel state enters its default configuration, the Quake interpreter
+enters its direct regions in declaration order. Each runs its own entry and
+finite `do` before an initial descendant enters. It then visits the regions' initial subtrees
 in declaration order, applying the same rule at each nested parallel state.
 The YAML preamble records each parallel state's ordered region names, so
-importing a statechart preserves the order even when Sismic reconstructs
+importing a statechart preserves the entry order even when Sismic reconstructs
 its child lists in a different order.
 Actions, including sends and timer arming, execute on the state that owns them.
 Ordinary transition selection resumes once the initial configuration is stable.
