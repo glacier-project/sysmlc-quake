@@ -13,7 +13,7 @@ Quake turns the paradigm-neutral facts produced by the core's state-machine
 driver into a `sismic.model.Statechart`: states, transitions, guards,
 attribute initializers and action bodies become the statechart's preamble,
 `on_entry`/`on_exit` blocks and transition actions. The result is executable
-by a sismic `Interpreter`.
+by the Quake `Interpreter` built on Sismic.
 
 For connected multi-machine systems it also supplies a coordinator that runs
 one interpreter per part on a shared logical clock, routing signals between

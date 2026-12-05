@@ -13,6 +13,9 @@ them with `sismic.io.import_from_yaml`, make any generated Python companion
 module importable, then construct the Quake interpreter. A versioned preamble
 comment survives serialization. The preamble rejects stock Sismic execution
 so an exported artifact cannot silently acquire different delivery semantics.
+Artifacts produced before this runtime contract must be regenerated; the Quake
+executor rejects artifacts without the versioned metadata. `logical_tag` and
+`activation_tag(state)` expose diagnostic logical positions.
 
 An arrival position is `(elapsed_seconds, microstep)`. Numeric timestamp
 equality alone does not imply a tie. `queue("First", "Second")` offers ordered
@@ -27,8 +30,15 @@ The host must finish offering all occurrences at a logical position before
 executing that position. It cannot retroactively add an arrival before the
 interpreter's `logical_tag`. `run_to_quiescence` advances a shared simulated
 clock to the next scheduled elapsed time; `execute`/`execute_once` process
-available work at the supplied clock reading. Neither requires an epsilon
-delay for zero-time internal work.
+available work up to the supplied clock reading, inclusively. If the caller
+jumps that clock forward, overdue work runs chronologically at its original
+logical time. Automatic work settles there before advancing to the next
+arrival. The interpreter's `time`, action/guard time reads, state entry times
+and newly armed timer deadlines all use that logical reading; the caller's
+clock is never rewound. Thus a timer at 1 s can enter B before an arrival at
+1.5 s even if the caller first executes at 2 s. Initialization runs at the
+clock reading captured when the interpreter was constructed. Neither path
+requires an epsilon delay for zero-time internal work.
 
 The target activation of a transition starts one microstep after departure.
 Startup enters the initial configuration at microstep zero. An input may be
@@ -46,14 +56,19 @@ rules. Input FIFO order is preserved and is never reinterpreted as a tied
 batch. Two tied payloads enabling the same declaration raise a diagnostic;
 their ordering has no supported contract. Trace order among declined tied
 occurrences is not a modeled ordering guarantee.
+The ordering of tied arrivals at different sources is outside this contract.
+It currently follows insertion order, including when internal timers are armed,
+so cross-source interactions must not rely on equal tags alone to establish a
+portable ordering. Specify distinct arrival positions when that order matters.
 
 Own-port sends arrive at a later logical position than their sending phase.
 An exit/effect send may arrive with target entry; an entry send arrives after
 that activation position. Payloads are sampled when the send executes. The
 executor records the phase while action code runs, because Sismic can report
 an `event sent` notification after entry even for an effect send. Sequential
-own sends retain execution order. This does not define a cross-target
-repeated-send collision policy or a queue-capacity limit.
+own sends within one execution step retain execution order. Independent steps
+at one tag each begin delivery after their own sending phase. This does not
+define a cross-target repeated-send collision policy or a queue-capacity limit.
 
 Declined events are consumed once; stale timers cannot target a new source
 activation. General busy-subtree settlement, queue capacity, repeated-send
@@ -1033,12 +1048,11 @@ statechart:
     - {name: running}
 ```
 
-That event reaches the machine through one of sismic's two event queues. From
-**outside**, the host feeds the **external** queue (`interpreter.queue('Tick')`),
-the way a test or driver drives the machine. From **inside**, a `send` action
-raises the event on the **internal** queue (`send new Tick(...)` →
-`send("Tick")`, Section 4), so a machine can fire its own `accept` (a
-single-machine self-send). Internal events are processed before external ones.
+The host offers an event with `interpreter.queue('Tick')` or an explicit
+`queue_at` position. A generated `send new Tick(...)` calls `send("Tick")`
+(Section 4), allowing a machine to trigger its own `accept`. Both paths use
+the Quake executor's logical delivery rules described above; internal events
+do not have unconditional priority over external arrivals.
 
 Unambiguous types retain their simple channel names (`Tick`). The optional
 payload binding does not change type identity. Naming the payload (`accept reading : Tick`) and omitting the port
@@ -2292,7 +2306,7 @@ become a self-event.
 ### 5.3 `sysmlc quake run` → coordinated execution on a shared clock
 
 `sysmlc quake run <model-dir>` executes a state definition or a part system
-to quiescence: one sismic `Interpreter` per part instance, all on one shared
+to quiescence: one Quake `Interpreter` per part instance, all on one shared
 simulated clock. The coordinator runs the interpreters to a fixpoint in
 declaration order (routing signals as they are emitted), then advances the
 clock to the earliest pending event (a time trigger's delayed `_tick_*`, for

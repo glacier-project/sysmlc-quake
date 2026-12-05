@@ -5,6 +5,9 @@ package Delivery {
     item def Ext;
     item def Stop;
     item def Reset;
+    item def ExtL; item def ExtR;
+    item def GoL; item def GoR;
+    item def StopL; item def StopR;
     item def Data { attribute value : Integer; }
 
     state def Boundary {
@@ -12,6 +15,13 @@ package Delivery {
         state a; state b; state c;
         transition first a accept after 1 [s] then b;
         transition first b accept Go then c;
+    }
+    state def TimerChain {
+        entry; then a;
+        state a; state b; state c; state d;
+        transition first a accept after 1 [s] then b;
+        transition first b then c;
+        transition first c accept after 0.5 [s] then d;
     }
     state def TimerFirst {
         entry; then a;
@@ -157,6 +167,26 @@ package Delivery {
                 entry; then a;
                 state a; state b;
                 transition first a accept after 1 [s] if ready then b;
+            }
+        }
+    }
+    state def ParallelSend {
+        port own;
+        entry; then p;
+        state p parallel {
+            state left {
+                entry; then a;
+                state a; state b; state c; state d;
+                transition first a accept ExtL do send new GoL() to own then b;
+                transition first b accept GoL then c;
+                transition first b accept StopL then d;
+            }
+            state right {
+                entry; then a;
+                state a; state b; state c; state d;
+                transition first a accept ExtR do send new GoR() to own then b;
+                transition first b accept GoR then c;
+                transition first b accept StopR then d;
             }
         }
     }

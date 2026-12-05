@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from sismic.clock import Clock
+    from sismic.model import MacroStep
     from sismic.model.elements import StateMixin
 
 Tag = tuple[float, int]
@@ -110,6 +111,7 @@ class Interpreter(SismicInterpreter):
         self._selected: _Arrival | None = None
         self._ordered_positions: dict[float, int] = {}
         self._own_positions: dict[float, int] = {}
+        self._execution_time: float | None = None
         super().__init__(
             statechart,
             evaluator_klass=_Evaluator,
@@ -122,6 +124,13 @@ class Interpreter(SismicInterpreter):
         )
 
     @property
+    def time(self) -> float:
+        """Logical elapsed time of execution, bounded by the caller clock."""
+        if self._execution_time is not None:
+            return self._execution_time
+        return self._time
+
+    @property
     def logical_tag(self) -> Tag:
         """Position reached by execution, independently of elapsed time."""
         return self._cursor
@@ -129,6 +138,37 @@ class Interpreter(SismicInterpreter):
     def activation_tag(self, state: str) -> Tag:
         """Return the logical start of a state's latest activation."""
         return self._activation_tags[state]
+
+    def execute_once(self) -> MacroStep | None:
+        """Execute the next step up to the caller's inclusive clock horizon.
+
+        Settle automatic work at its current position before advancing to
+        the next pending arrival. Sismic reads the logical execution time
+        throughout each step; the supplied clock is never rewound.
+        """
+        horizon = self.clock.time
+        self._execution_time = self._cursor[0]
+        self._send_tags.clear()
+        self._ordered_positions = {
+            time: position
+            for time, position in self._ordered_positions.items()
+            if time >= self._cursor[0]
+        }
+        try:
+            while True:
+                step = super().execute_once()
+                if step is not None or self.time >= horizon:
+                    return step
+                # The current position is settled. Obsolete timers must not
+                # introduce intermediate readings or hold back catch-up.
+                pending = self.pending_times()
+                self._execution_time = min(
+                    horizon, pending[0] if pending else horizon
+                )
+        finally:
+            self._time = self.time
+            self._execution_time = None
+            self._send_tags.clear()
 
     def queue_at(
         self, time: float, microstep: int, *events: str | Event
@@ -193,8 +233,8 @@ class Interpreter(SismicInterpreter):
             else:
                 time = phase[0] + delay
                 microstep = 0 if delay else phase[1] + 1
-                # Preserve actual sequential sends, including repeated sends,
-                # without turning them into an unordered payload collision.
+                # Preserve sequential sends within this execution step.
+                # Independent steps at one tag start their own sequence.
                 microstep = max(
                     microstep, self._own_positions.get(time, -1) + 1
                 )
@@ -217,11 +257,23 @@ class Interpreter(SismicInterpreter):
             if arrival.tag > tag:
                 break
             if arrival.eligible is None:
-                arrival.eligible = {
-                    state: self._generations[state]
-                    for state in self._configuration
-                    if self._activation_tags[state] <= arrival.tag
-                }
+                arrival.eligible = self._activation_snapshot(arrival.tag)
+
+    def _activation_snapshot(self, tag: Tag) -> dict[str, int]:
+        return {
+            state: self._generations[state]
+            for state in self._configuration
+            if self._activation_tags[state] <= tag
+        }
+
+    def _matching_sources(self, arrival: _Arrival) -> set[str]:
+        eligible = self._eligible_states(arrival)
+        return {
+            transition.source
+            for transition in self._statechart.transitions
+            if transition.event == arrival.event.name
+            and transition.source in eligible
+        }
 
     def _eligible_states(self, arrival: _Arrival) -> set[str]:
         assert arrival.eligible is not None
@@ -260,6 +312,13 @@ class Interpreter(SismicInterpreter):
         if not self._arrivals or self._arrivals[0].tag[0] > self.time:
             return []
         tag = self._arrivals[0].tag
+        head = self._arrivals[0]
+        if head.eligible is None:
+            head.eligible = self._activation_snapshot(tag)
+        if not self._matching_sources(head):
+            # Declining an irrelevant input cannot change any activation.
+            # Avoid rescanning an entire tied batch for every such input.
+            return self._delivery_steps(head, [])
         self._freeze_arrivals(tag)
         group: list[_Arrival] = []
         for arrival in self._arrivals:
@@ -272,15 +331,7 @@ class Interpreter(SismicInterpreter):
         # Only evaluate competing sources together. Evaluating a separate
         # region's guard early would move its read before the preceding
         # region's effect, changing Sismic's independent-region behavior.
-        sources = [
-            {
-                transition.source
-                for transition in self._statechart.transitions
-                if transition.event == arrival.event.name
-                and transition.source in self._eligible_states(arrival)
-            }
-            for arrival in group
-        ]
+        sources = [self._matching_sources(arrival) for arrival in group]
         related = set(sources[0])
         previous: set[str] | None = None
         while previous != related:
@@ -319,8 +370,14 @@ class Interpreter(SismicInterpreter):
             if winning:
                 chosen, transitions = arrival, winning
                 break
+        return self._delivery_steps(chosen, transitions)
+
+    def _delivery_steps(
+        self, chosen: _Arrival, transitions: list[Transition]
+    ) -> list[MicroStep]:
         self._selected = chosen
-        assert chosen.dispatch_tag is not None
+        if chosen.dispatch_tag is None:
+            chosen.dispatch_tag = max(self._cursor, chosen.tag)
         self._phase_tag = chosen.dispatch_tag
         self._cursor = max(self._cursor, self._phase_tag)
         self._entry_tag = (self._phase_tag[0], self._phase_tag[1] + 1)
@@ -331,6 +388,7 @@ class Interpreter(SismicInterpreter):
         )
 
     def _apply_step(self, step: MicroStep) -> MicroStep:
+        self._own_positions.clear()
         result = super()._apply_step(step)
         if step.entered_states:
             self._cursor = max(self._cursor, self._entry_tag)

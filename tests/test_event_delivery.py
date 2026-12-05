@@ -8,6 +8,7 @@ from sismic.clock import SimulatedClock
 from sismic.exceptions import CodeEvaluationError
 from sismic.interpreter import Interpreter as StockInterpreter
 from sismic.io import import_from_yaml
+from sismic.model import Event, Statechart
 from sysmlc.sysml.loading import load_model
 
 from sysmlc_quake import (
@@ -17,6 +18,7 @@ from sysmlc_quake import (
 )
 from sysmlc_quake.coordinator import run_to_quiescence
 from sysmlc_quake.events import payload_event
+from sysmlc_quake.runtime_metadata import runtime_preamble
 from sysmlc_quake.serialize import to_yaml
 
 if TYPE_CHECKING:
@@ -202,3 +204,114 @@ def test_stock_execution_fails_clearly(model: syside.Model) -> None:
         CodeEvaluationError, match=r"sysmlc_quake\.runtime\.Interpreter"
     ):
         StockInterpreter(import_from_yaml(text=to_yaml(chart)))
+
+
+@pytest.mark.parametrize("path", ["artifact", "yaml"])
+@pytest.mark.parametrize("signals", [("ExtL", "ExtR"), ("ExtR", "ExtL")])
+def test_independent_parallel_sends_share_delivery_tag(
+    model: syside.Model, path: str, signals: tuple[str, str]
+) -> None:
+    interpreter, clock = start(model, "ParallelSend", path)
+    interpreter.queue_at(1, 0, *signals)
+    interpreter.queue_at(1, 1, "StopL", "StopR")
+    run_to_quiescence({"m": interpreter}, clock)
+    assert "p::left::c" in interpreter.configuration
+    assert "p::right::c" in interpreter.configuration
+    assert interpreter.activation_tag("p::left::c") == (1, 2)
+    assert interpreter.activation_tag("p::right::c") == (1, 2)
+
+
+@pytest.mark.parametrize("tag", [(-1, 0), (float("inf"), 0), (0, -1), (0, 0.5)])
+def test_invalid_arrival_position_is_rejected(
+    model: syside.Model, tag: tuple[float, int]
+) -> None:
+    interpreter, _ = start(model, "Startup")
+    with pytest.raises(ValueError, match="Arrival must not precede"):
+        interpreter.queue_at(*tag, "Go")
+
+
+def test_arrival_cannot_be_added_before_executed_position(
+    model: syside.Model,
+) -> None:
+    interpreter, clock = start(model, "Startup")
+    interpreter.queue_at(0, 0, "Go")
+    run_to_quiescence({"m": interpreter}, clock)
+    with pytest.raises(ValueError, match="Arrival must not precede"):
+        interpreter.queue_at(0, 0, "Go")
+
+
+@pytest.mark.parametrize(
+    "preamble",
+    [
+        "",
+        runtime_preamble() + "\n" + runtime_preamble(),
+        runtime_preamble().replace('"version": 1', '"version": 999'),
+        runtime_preamble().replace(
+            '"region_children": {}', '"region_children": []'
+        ),
+    ],
+)
+def test_incompatible_artifact_is_rejected(preamble: str) -> None:
+    with pytest.raises(ValueError, match=r"[Mm]etadata"):
+        Interpreter(Statechart("Incompatible", preamble=preamble))
+
+
+@pytest.mark.parametrize("path", ["artifact", "public_builder", "yaml"])
+@pytest.mark.parametrize("offering", ["now", "delay", "explicit"])
+@pytest.mark.parametrize("horizon", [1.5, 2, 3])
+def test_coarse_clock_preserves_arrival_eligibility(
+    model: syside.Model, path: str, offering: str, horizon: float
+) -> None:
+    interpreter, clock = start(model, "Boundary", path)
+    interpreter.execute()
+    arrival = horizon if offering == "now" else 1.5
+    if offering == "delay":
+        interpreter.queue(Event("Go", delay=arrival))
+    elif offering == "explicit":
+        interpreter.queue_at(arrival, 0, "Go")
+    clock.time = horizon
+    if offering == "now":
+        interpreter.queue("Go")
+    trace = interpreter.execute()
+    assert interpreter.configuration == ["Boundary", "c"]
+    assert interpreter.activation_tag("b") == (1, 1)
+    assert interpreter.activation_tag("c") == (arrival, 1)
+    assert [step.time for step in trace] == [1, arrival]
+    assert clock.time == horizon
+
+
+@pytest.mark.parametrize("path", ["artifact", "yaml"])
+@pytest.mark.parametrize("precise", [False, True])
+def test_catch_up_settles_automatic_work_and_arms_chained_timer(
+    model: syside.Model, path: str, precise: bool
+) -> None:
+    chart = build_statechart(model, "Delivery::TimerChain")
+    # Sismic's documented action context exposes time. Observe each entry
+    # and guard without introducing a target-specific SysML expression.
+    for name in ("a", "b", "c", "d"):
+        state = chart.state_for(name)
+        state.on_entry = (state.on_entry or "") + (
+            f"\nobserved.append(('{name}', time))"
+        )
+    for transition in chart.transitions:
+        if transition.source == "c":
+            transition.guard = f"({transition.guard}) and time == 1.5"
+    if path == "yaml":
+        chart = import_from_yaml(text=to_yaml(chart))
+    clock = SimulatedClock()
+    observed: list[tuple[str, float]] = []
+    interpreter = Interpreter(
+        chart, clock=clock, initial_context={"observed": observed}
+    )
+    trace = []
+    # Coarse execution deliberately delays even startup initialization.
+    for horizon in [0, 1, 1.5, 3] if precise else [3]:
+        clock.time = horizon
+        trace.extend(interpreter.execute())
+        assert clock.time == horizon
+    assert observed == [("a", 0), ("b", 1), ("c", 1), ("d", 1.5)]
+    assert interpreter.configuration == ["TimerChain", "d"]
+    assert interpreter.activation_tag("c") == (1, 2)
+    assert interpreter.activation_tag("d") == (1.5, 1)
+    assert [step.time for step in trace] == [0, 1, 1, 1.5]
+    assert interpreter.time == 3
