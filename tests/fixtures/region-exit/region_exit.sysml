@@ -185,7 +185,7 @@ package RegionExit {
                     state bb { exit assign trace := record(trace * 10 + 1); }
                 }
                 transition first b accept Halt
-                    do assign seen := record(trace) then q;
+                    do assign seen := trace then q;
             }
         }
         state q;

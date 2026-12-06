@@ -493,9 +493,12 @@ A parent departure interrupts any unfinished regions (deviation D3) and cleans
 them up in this order. Its guard is evaluated once, before any exit, and a false
 guard exits nothing. A region that has already finished is not exited again;
 reentering the parallel state activates its regions afresh. Sends from exit
-actions are queued in exit order. The effect still runs after all exits and
-before the target entry, also for an escape; that position is a separate open
-policy question (P23).
+actions are queued in exit order. This ordering does not move the effect: it
+still runs after all exits and before the target entry. For an escape declared
+inside a region, that placement is a known deviation from the required order,
+in which the effect precedes the exit of the declaring region (P55). For a
+transition the machine owns, the effect's position among the exited ancestors
+is the open policy question P23. Both are left to separate work.
 
 An explicit transition to a region's own `done` makes that region ready to
 exit (execution profile P03/P04). At each automatic round, Quake applies

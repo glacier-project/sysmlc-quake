@@ -248,7 +248,8 @@ def test_escape_exits_its_source_first(
 ) -> None:
     runtime = machine("Escape", yaml)
     # The source in the second region exits with its active substate
-    # first; the remaining states then exit in regional order.
+    # first; the remaining states then exit in regional order. The effect
+    # leaves no mark: its place among these exits is separate work (P55).
     assert deliver(runtime, 1, "Halt") == [
         "p::r2::b::bb",
         "p::r2::b",
@@ -257,11 +258,7 @@ def test_escape_exits_its_source_first(
         "p::r2",
         "p",
     ]
-    reads = marks(capsys)
-    assert reads[:-1] == [1, 12, 123, 1234, 12345, 123456]
-    # Regression control, not an exit-order rule: the effect still runs
-    # after the enclosing exits, as before this ordering.
-    assert reads[-1] == 123456
+    assert marks(capsys) == [1, 12, 123, 1234, 12345, 123456]
 
 
 @pytest.mark.parametrize("yaml", [False, True], ids=["built", "yaml"])
