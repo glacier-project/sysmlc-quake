@@ -16,6 +16,7 @@ def ordered_initial_step(
     chart: Statechart,
     active: Collection[str],
     region_children: Mapping[str, Sequence[str]],
+    completed_parents: Collection[str],
 ) -> MicroStep | None:
     """Choose one initial entry under an active parallel state.
 
@@ -29,6 +30,7 @@ def ordered_initial_step(
         active: State names in the current configuration.
         region_children: Direct region names in source order for each
             parallel state.
+        completed_parents: Active parallel states whose regions all exited.
 
     Returns:
         An initial entry step, or `None` to delegate stabilization to Sismic.
@@ -50,7 +52,7 @@ def ordered_initial_step(
                 (child, in_region or regions is not None)
                 for child in reversed(active_children)
             )
-        elif regions:
+        elif regions and name not in completed_parents:
             return MicroStep(entered_states=list(regions))
         elif in_region:
             state = chart.state_for(name)
