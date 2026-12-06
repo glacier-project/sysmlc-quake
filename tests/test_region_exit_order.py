@@ -248,8 +248,9 @@ def test_escape_exits_its_source_first(
 ) -> None:
     runtime = machine("Escape", yaml)
     # The source in the second region exits with its active substate
-    # first; the remaining states then exit in regional order. The effect
-    # leaves no mark: its place among these exits is separate work (P55).
+    # first; the remaining states then exit in regional order. The second
+    # region declares the escape, so its effect reads the trace before that
+    # region exits.
     assert deliver(runtime, 1, "Halt") == [
         "p::r2::b::bb",
         "p::r2::b",
@@ -259,6 +260,7 @@ def test_escape_exits_its_source_first(
         "p",
     ]
     assert marks(capsys) == [1, 12, 123, 1234, 12345, 123456]
+    assert runtime.context["seen"] == 12
 
 
 @pytest.mark.parametrize("yaml", [False, True], ids=["built", "yaml"])
@@ -272,12 +274,14 @@ def test_transition_inside_a_region_exits_only_its_source(
 
 
 @pytest.mark.parametrize("yaml", [False, True], ids=["built", "yaml"])
-def test_nested_source_chain_keeps_its_effect_position(
+def test_nested_source_chain_runs_its_effect_before_the_parent_exit(
     yaml: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
     runtime = machine("Chain", yaml)
+    # The machine declares the transition, so SysML leaves the effect's
+    # place relative to c's exit open; the effect runs next to its source.
     assert deliver(runtime, 1, "Halt") == ["c::a", "c"]
-    assert marks(capsys) == [1, 12, 123, 123]
+    assert marks(capsys) == [1, 13, 132, 132]
 
 
 @pytest.mark.parametrize("yaml", [False, True], ids=["built", "yaml"])
