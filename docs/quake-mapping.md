@@ -135,7 +135,7 @@ imports and the leaf-entry selection variables explained in Section 3.3.
 | attribute value → `preamble`                                         | Done, to refine       | literal constant bindings admitted; unsupported bound expressions and assignments to bound features rejected                                                                                                        |
 | composite attribute → generated dataclass                            | Done, to refine       | fields materialized individually; whole-value bindings rejected                                                                                                                                                     |
 | bare `transition first A then B`                                     | **Done**              |                                                                                                                                                                                                                     |
-| transition into a nested state (`then running.hot`)                  | **Done**              | enters the composite bypassing its default entry; documented pair still missing in this file                                                                                                                        |
+| transition into a nested state (`then running.hot`)                  | Conditional           | build rejects a target that skips the declared initial child of a freshly entered sequential composite; a transition between children of a retained parent follows its target                                       |
 | transition spellings (`then X;`, `accept E then X;` in a state body) | **Done**              | `then X;` and `accept E then X;` in a state body are supported                                                                                                                                                      |
 | standalone `first A then B;` succession                              | Feasible, not covered | rejected today; an eventless transition `A -> B` (Section 6)                                                                                                                                                        |
 | `accept E [via port]` (signal) → `event`                             | **Done**              | concrete type channels support conforming subtypes; same-source competing signals use declaration order; `via` guards on the receiving port                                                                         |
@@ -430,11 +430,16 @@ state def MachineNested {
   - {name: running::hot}
 ```
 
-On entry to a nested sequential state with no initial route, Quake selects the
-first directly declared child. An explicit transition
-target such as `then running.hot` enters the named child after the parent’s
-entry action. A guarded initial route is diagnosed as unsupported. Sequential machine
-roots still require an explicit initial route.
+On ordinary entry to a nested sequential state with no initial route, Quake
+selects the first directly declared child. An explicit target can select
+another child in that case. When entering a fresh sequential composite with
+an unconditional initial succession, the requested branch must agree with the
+declared initial child. In the example above, a transition from `idle` to
+`running.warming` is supported. A transition from `idle` to `running.hot`
+fails at build time because `running.entry` selects `warming`. The transition
+from `warming` to `hot` inside the active `running` state proceeds normally.
+Guarded initial routes are unsupported. Sequential machine roots require an
+explicit initial route.
 
 *Why:* each nested state's sismic name is its full parent chain, not just its
 own identifier: `warming` inside `running` is named `running::warming` (and
