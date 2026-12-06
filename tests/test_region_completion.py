@@ -177,8 +177,8 @@ def test_tied_sibling_inputs_finalize_in_declaration_order(
     ("inputs", "advance", "guard", "marks", "stopped"),
     [
         (("B", "A"), False, 32, [8, 10, 1, 12], False),
-        (("B", "Stop", "A"), False, 99, [8, 2, 32, 10, 21], False),
-        (("B", "Stop", "A"), False, 32, [8, 2, 32, 21], True),
+        (("B", "Stop", "A"), False, 99, [8, 10, 1, 12, 42], False),
+        (("B", "Stop", "A"), False, 42, [8, 10, 1, 12, 42], True),
         (("B", "A"), True, 32, [8, 2, 52, 10, 21], False),
         (("B", "Escape"), False, 32, [8, 30, 2, 21, 71], True),
     ],
