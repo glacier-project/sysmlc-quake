@@ -493,12 +493,9 @@ A parent departure interrupts any unfinished regions (deviation D3) and cleans
 them up in this order. Its guard is evaluated once, before any exit, and a false
 guard exits nothing. A region that has already finished is not exited again;
 reentering the parallel state activates its regions afresh. Sends from exit
-actions are queued in exit order. This ordering does not move the effect: it
-still runs after all exits and before the target entry. For an escape declared
-inside a region, that placement is a known deviation from the required order,
-in which the effect precedes the exit of the declaring region (P55). For a
-transition the machine owns, the effect's position among the exited ancestors
-is the open policy question P23. Both are left to separate work.
+actions are queued in exit order. An escape's effect runs after its source
+and the source's active substates exit, and before the other exits (Section
+4.4).
 
 An explicit transition to a region's own `done` makes that region ready to
 exit (execution profile P03/P04). At each automatic round, Quake applies
@@ -563,9 +560,10 @@ tied input outranks X at the shared source, arbitration can select Stop on
 that reading. The exits then run before Stop's effect. If Stop remains
 queued until it reaches the head, its guard sees the finalized writes.
 For a transition sourced inside a sibling that escapes the parallel state,
-its guard participates in the sibling selection. If it is selected, pending
-regional exits run before the escape effect. Cancelled timers do not hold
-regional exits past their checkpoint.
+its guard participates in the sibling selection. If it is selected, regions
+that had already finished exit first. The escape's source then exits, its
+effect runs, and the remaining exits follow (Section 4.4). Cancelled timers do
+not hold regional exits past their checkpoint.
 
 The interpreter uses the chart's scoped final states and the ordered region
 names carried in YAML. It exits each ready final state and its owning region
@@ -2048,6 +2046,42 @@ exercises exactly this order).
 A referenced or typed transition effect runs between source exit and target
 entry. The `reusable-actions` example records these phases as 2, 3 and 4,
 then consumes the effect's signal in the target state.
+
+A transition can also leave states that enclose its source. Quake runs the
+exits of the source and its active substates, then the effect, then the
+transition's other exits and the target entries (execution profile P23 and
+P55). In this example, each action appends one digit to `trace`:
+
+```sysml
+state def M {
+    attribute trace : Integer := 0;
+    entry; then c;
+    state c {
+        exit assign trace := trace * 10 + 2;
+        entry; then a;
+        state a { exit assign trace := trace * 10 + 1; }
+        transition first a accept Go do assign trace := trace * 10 + 3 then t;
+    }
+    state t { entry assign trace := trace * 10 + 4; }
+}
+```
+
+`Go` gives `trace = 1324`. Sismic alone runs every exit before the transition
+action and would give 1234. Because `c` declares the transition, its effect
+must finish before `c` exits (P55). If `M` declared the same transition as
+`transition first c.a ...`, SysML would allow either order; Quake uses the same
+order (P23), whichever enclosing state declares the transition. The same holds
+at any depth, for a composite source, and for an ancestor target, which exits
+after the effect and is then entered again. When a composite state declares a
+transition from itself, its own exit still precedes the effect, as in any parent
+departure (D3). A transition that leaves no enclosing
+state keeps the order of source exit, effect and target entry. The guard is
+evaluated once before any exit, and the effect still reads the trigger payload.
+Regions that had already finished exit before the transition starts (Section
+1.6). The effect's sends are queued before those of the later exits. Sismic's
+`state exited` notifications for those exits follow the effect's
+`transition processed` notification, and the returned step lists the exits
+in the order they ran.
 
 ### 4.5 `send new Sig(args) [to port | via port]` → `send("Sig", _sysmlc_payload=_sysmlc_new_Sig(kwargs))`
 

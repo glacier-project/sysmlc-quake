@@ -855,7 +855,7 @@ class Interpreter(SismicInterpreter):
         if isinstance(step, _RegionExits):
             self._phase_tag = step.tag
         try:
-            result = super()._apply_step(step)
+            result = self._apply_in_effect_order(step)
         finally:
             self._phase_tag = phase
         if self._completed_parents:
@@ -867,3 +867,51 @@ class Interpreter(SismicInterpreter):
         if step.entered_states:
             self._cursor = max(self._cursor, self._entry_tag)
         return result
+
+    def _apply_in_effect_order(self, step: MicroStep) -> MicroStep:
+        """Apply a step, running its effect right after its source exits.
+
+        The transition source and its active descendants exit first, then
+        the effect runs, then the step's other exits and its entries. Sismic
+        applies the two parts in turn, keeping the selected exit order within
+        each part, with its contract checks, notifications and sends. Sismic
+        records history memory from the configuration at the start of each
+        part; Quake does not generate history states.
+
+        Args:
+            step: A selected transition, stabilization or region-exit step.
+
+        Returns:
+            The applied step, listing its exits in the order they ran and
+            its sends in the order they were made.
+        """
+        transition = step.transition
+        if transition is None:
+            return super()._apply_step(step)
+        source = {
+            transition.source,
+            *self.statechart.descendants_for(transition.source),
+        }
+        own = [name for name in step.exited_states if name in source]
+        rest = [name for name in step.exited_states if name not in source]
+        if not rest:
+            return super()._apply_step(step)
+        departure = super()._apply_step(
+            MicroStep(
+                event=step.event, transition=transition, exited_states=own
+            )
+        )
+        arrival = super()._apply_step(
+            MicroStep(
+                event=step.event,
+                entered_states=step.entered_states,
+                exited_states=rest,
+            )
+        )
+        return MicroStep(
+            event=step.event,
+            transition=transition,
+            entered_states=step.entered_states,
+            exited_states=own + rest,
+            sent_events=departure.sent_events + arrival.sent_events,
+        )

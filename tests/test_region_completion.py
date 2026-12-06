@@ -180,7 +180,10 @@ def test_tied_sibling_inputs_finalize_in_declaration_order(
         (("B", "Stop", "A"), False, 99, [8, 10, 1, 12, 42], False),
         (("B", "Stop", "A"), False, 42, [8, 10, 1, 12, 42], True),
         (("B", "A"), True, 32, [8, 2, 52, 10, 21], False),
-        (("B", "Escape"), False, 32, [8, 30, 2, 21, 71], True),
+        # firstRegion declares Escape, so the effect (2 + 50) finishes before
+        # that region exits (52 * 10 + 1). The finished secondRegion exits
+        # first.
+        (("B", "Escape"), False, 32, [8, 30, 2, 52, 521], True),
     ],
 )
 @pytest.mark.parametrize("roundtrip", [False, True], ids=["built", "yaml"])
