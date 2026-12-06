@@ -141,6 +141,7 @@ class Interpreter(SismicInterpreter):
         self._ready_regions: dict[str, dict[str, str]] = {}
         self._checkpoint_input: Tag | None = None
         self._arrivals: list[_Arrival] = []
+        self._next_snapshot: Tag | None = None
         self._sources: dict[str, set[str]] = {}
         self._parent_signals: set[str] = set()
         for transition in statechart.transitions:
@@ -278,6 +279,8 @@ class Interpreter(SismicInterpreter):
 
     def _append(self, event: Event, tag: Tag) -> None:
         arrival = _Arrival(tag, self._order, event)
+        if self._next_snapshot is None or tag < self._next_snapshot:
+            self._next_snapshot = tag
         if (
             event.name in self._parent_signals
             and TICK_METADATA_KEY not in event.data
@@ -322,9 +325,16 @@ class Interpreter(SismicInterpreter):
     def _freeze_arrivals(self, tag: Tag) -> None:
         # Only arrivals present at this selector boundary share a snapshot.
         # Sends buffered during a transition must see its initial descent.
+        first = self._next_snapshot
+        if first is None or tag < first:
+            return
+        start = bisect_left(self._arrivals, first, key=lambda a: a.tag)
         previous = None
-        for arrival in self._arrivals:
+        self._next_snapshot = None
+        for index in range(start, len(self._arrivals)):
+            arrival = self._arrivals[index]
             if arrival.tag > tag:
+                self._next_snapshot = arrival.tag
                 break
             if arrival.eligible is None:
                 if arrival.tag != previous:
@@ -568,7 +578,7 @@ class Interpreter(SismicInterpreter):
             if due:
                 return due
         previous_tag = self.logical_tag
-        steps = self._select_steps()
+        steps = self._select_steps(head)
         if not self._region_finals:
             return steps
         earlier: list[MicroStep] = []
@@ -635,7 +645,7 @@ class Interpreter(SismicInterpreter):
                 exited.extend((finals[region], region))
         return _RegionExits(parent, exited, tag)
 
-    def _select_steps(self) -> list[MicroStep]:
+    def _select_steps(self, head: _Arrival | None) -> list[MicroStep]:
         if self.time > self._cursor[0]:
             self._ordered_positions.pop(self._cursor[0], None)
             self._cursor = (self.time, 0)
@@ -655,7 +665,6 @@ class Interpreter(SismicInterpreter):
             self._entry_tag = (self._cursor[0], self._cursor[1] + 1)
             return self._create_steps(None, self._sort_transitions(automatic))
 
-        head = self._offer()
         if head is None or head.tag[0] > self.time:
             return []
         head = self._admit_tie(head)
