@@ -110,4 +110,85 @@ package Settlement {
             }
         }
     }
+
+    state def UnrelatedChain {
+        attribute log : Integer := 0;
+        entry; then g;
+        state g parallel {
+            state area {
+                entry; then w; state w; state a1; state a2;
+                transition first w accept Go then a1;
+                transition first a1 do assign log := log * 10 + 1 then a2;
+            }
+            state peer {
+                entry; then w; state w; state s1; state s2; state s3;
+                transition first w accept Go then s1;
+                transition first s1 do assign log := log * 10 + 5 then s2;
+                transition first s2 do assign log := log * 10 + 6 then s3;
+            }
+        }
+        state stopped;
+        transition first g.area accept Stop if record(log) == 99 then stopped;
+    }
+
+    state def Change {
+        attribute flag : Boolean := false;
+        attribute log : Integer := 0;
+        entry; then p;
+        state p parallel {
+            state r1 {
+                entry; then w; state w; state seen;
+                transition first w accept when flag do assign log := log + 5 then seen;
+            }
+            state r2 {
+                entry; then w; state w; state d;
+                transition first w accept B do assign flag := true then d;
+            }
+        }
+        state stopped;
+        transition first p accept Stop if record(log) == 99 then stopped;
+    }
+
+    state def ParentTimer {
+        attribute log : Integer := 0;
+        entry; then p;
+        state p {
+            entry; then w; state w; state d;
+            transition first w accept B do assign log := log + 2 then d;
+        }
+        state timeout; state stopped;
+        transition first p accept after 1 [s] then timeout;
+        transition first p accept Stop if record(log) >= 0 then stopped;
+    }
+
+    state def MixedLow {
+        attribute log : Integer := 0;
+        entry; then p;
+        state p parallel {
+            state r1 {
+                entry; then w; state w; state d;
+                transition first w accept Shared if record(1) == 2 then d;
+            }
+            state r2 {
+                entry; then w; state w; state d;
+                transition first w accept B do assign log := log * 10 + 2 then d;
+            }
+        }
+        state stopped; state other;
+        transition first p accept Stop if record(log + 30) > 0 then stopped;
+        transition first p accept Shared if record(log + 40) > 0 then other;
+    }
+
+    state def BusyOverlap {
+        entry; then p;
+        state p {
+            entry; then w; state w; state v; state y; state z; state finished;
+            transition first w accept B then v;
+            transition first v then y;
+            transition first y then z;
+            transition first z then finished;
+        }
+        state stopped;
+        transition first p accept Stop if record(30) == 99 then stopped;
+    }
 }

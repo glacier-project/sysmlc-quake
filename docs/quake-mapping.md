@@ -508,16 +508,24 @@ delivery on reentry. A future timer, a waiting child or receipt of a subsequent
 own-port send does not extend the wait. Nested holds release inside-out. A
 step cap preserves a pending hold, including during an automatic cycle.
 
-One occurrence can wait per source activation. Another claimant up to and
-including release raises a diagnostic before the parent guard runs. Ordinary
-later child arrivals remain queued. This can avoid a later-child overtaking
-error observed in Rosetta's native targets. Ordinary tied parent alternatives
-still compete by declaration priority when no child processing requires a hold.
-Retention has two scheduling limits in this implementation. A timer or a
-mixed child/parent signal competing at the retaining source can bypass ordinary
-same-source ranking. Automatic work outside the active hold can also run later
-than in unheld dispatch, including a sibling change-trigger sample. Forced
-cleanup follows the existing selected departure path.
+One occurrence can wait per source activation, including when a parent-only
+signal arrives during an already selected descendant automatic chain. A
+second occurrence requiring that slot through release raises a diagnostic
+before the parent guard runs. Ordinary later child arrivals stay queued.
+Rosetta can instead diagnose later-child overtaking.
+
+A live same-tag timer or shared signal that also matches the parent competes
+through ordinary same-source arbitration. Quake determines eligibility from
+the arrival's original activations before evaluating guards. Two parent-only
+occurrences requiring one slot still collide in the presence of a competitor.
+
+Local settlement makes a retained parent eligible for dispatch. Quake first
+checks automatic transitions across the full active configuration, including
+sibling change triggers. Finite independent work can therefore precede the
+parent read. A nonterminating independent automatic cycle can postpone
+dispatch indefinitely, including across step caps. Independent-scope dispatch
+priority and shared child/parent fallback remain distinct policy questions
+across targets. Forced cleanup follows the existing selected departure path.
 
 Tied inputs competing at a shared source still use Quake's event arbitration.
 If X heads the queue and Stop behind it also matches X's source, arbitration

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right, insort_right
+from bisect import bisect_left, bisect_right, insort_right
 from dataclasses import dataclass
 from math import isfinite
 from typing import TYPE_CHECKING, Any
@@ -44,6 +44,7 @@ class _Arrival:
     event: Event
     eligible: dict[str, int] | None = None
     dispatch_tag: Tag | None = None
+    bypass_hold: bool = False
 
 
 @dataclass
@@ -54,7 +55,6 @@ class _ParentHold:
     arrival: _Arrival
     offers: dict[int, _Arrival]
     shared_sources: set[str]
-    continuations: set[str]
     dispatch_tag: Tag | None = None
 
 
@@ -368,18 +368,17 @@ class Interpreter(SismicInterpreter):
                 return source
         return None
 
-    def _admit_parents(self, tag: Tag, busy: Iterable[str] = ()) -> None:
+    def _admit_parents(self, tag: Tag, busy: set[str]) -> None:
         """Freeze only the offers already present at this selector boundary."""
-        if not self._parent_inputs or self._parent_inputs[0].tag != tag:
-            return
         self._freeze_arrivals(tag)
         by_ancestor: dict[str, dict[int, _Arrival]] = {}
         parents: list[tuple[str, _Arrival]] = []
+        competitors: set[str] = set()
         seen: set[str] = set()
         shared: set[str] = set()
-        for arrival in self._arrivals:
-            if arrival.tag != tag:
-                break
+        start = bisect_left(self._arrivals, tag, key=lambda a: a.tag)
+        end = bisect_right(self._arrivals, tag, lo=start, key=lambda a: a.tag)
+        for arrival in self._arrivals[start:end]:
             if self._stale(arrival):
                 continue
             sources = self._matching_sources(arrival)
@@ -393,38 +392,61 @@ class Interpreter(SismicInterpreter):
             parent = self._parent_source(arrival)
             if parent is not None:
                 parents.append((parent, arrival))
-        busy_states = set(busy)
+            else:
+                competitors.update(sources)
         slots: dict[str, _ParentHold] = {}
         for parent, arrival in parents:
             offers = by_ancestor.get(parent, {})
-            descendants = self.statechart.descendants_for(parent)
-            if not offers and busy_states.isdisjoint(descendants):
+            if not offers and parent not in busy:
                 continue
             if parent in slots:
                 raise ValueError(
                     f"Overlapping retained occurrences for {parent}"
                 )
-            # The first automatic selection also sees work already in progress
-            # below this source when the tie arrived. Subsequent selections
-            # follow the entries and completions actually applied.
-            work = self._configuration.intersection(descendants)
-            work.add(parent)
-            slots[parent] = _ParentHold(parent, arrival, offers, shared, work)
-        self._admitted_tag = self._checked_parent_tag = tag
-        self._holds = sorted(
-            slots.values(),
-            key=lambda slot: -self.statechart.depth_for(slot.parent),
-        )
+            slots[parent] = _ParentHold(parent, arrival, offers, shared)
+        for parent, slot in slots.items():
+            if parent in competitors:
+                # A deferred scan must not turn a mixed history into a hold
+                # after ordinary arbitration consumes its competitor.
+                slot.arrival.bypass_hold = True
+            elif not slot.arrival.bypass_hold and not any(
+                existing.arrival is slot.arrival for existing in self._holds
+            ):
+                self._holds.append(slot)
+                self._checked_parent_tag = min(self._checked_parent_tag, tag)
+        self._admitted_tag = tag
+
+    def _admit_during_automatic(self, transitions: list[Transition]) -> None:
+        # Only a due parent input under actual selected work needs a slot.
+        # Independent automatic rounds need no second scan of the tied batch.
+        if not self._parent_inputs or self._parent_inputs[0].tag > self._cursor:
+            return
+        busy = {
+            parent
+            for transition in transitions
+            for parent in self.statechart.ancestors_for(transition.source)
+        }
+        registered = {s.arrival.order for s in self._holds}
+        for pending in self._parent_inputs:
+            if pending.tag > self._cursor:
+                break
+            if pending.order in registered or pending.bypass_hold:
+                continue
+            if self._parent_source(pending) in busy:
+                self._admit_parents(pending.tag, busy)
+                self._check_overlap()
+                registered.update(s.arrival.order for s in self._holds)
 
     def _admit_tie(self, head: _Arrival) -> _Arrival:
         if (
             not self._holds
             and self._parent_inputs
+            and self._parent_inputs[0].tag == head.tag
             and head.tag != self._admitted_tag
             and len(self._arrivals) > 1
             and self._arrivals[1].tag == head.tag
         ):
-            self._admit_parents(head.tag)
+            self._admit_parents(head.tag, set())
             if self._holds:
                 offer = self._offer()
                 assert offer is not None
@@ -433,27 +455,15 @@ class Interpreter(SismicInterpreter):
 
     def _offer(self) -> _Arrival | None:
         if self._holds:
-            slot = self._holds[0]
-            assert slot.arrival.eligible is not None
-            if (
-                slot.parent not in self._configuration
-                or slot.arrival.eligible[slot.parent]
-                != self._generations[slot.parent]
-            ):
-                slot.continuations.clear()
-                slot.offers.clear()
-            while slot.offers:
-                child = next(iter(slot.offers.values()))
-                if not self._stale(child):
-                    break
-                self._remove_arrival(child)
-            # Preserve the queue order of all other occurrences. The active
-            # parent can be offered once its original children have retired.
-            blocked = {
-                pending.arrival.order
-                for pending in self._holds
-                if pending is not slot or pending.offers
-            }
+            blocked = set()
+            for slot in self._holds:
+                while slot.offers:
+                    offer = next(iter(slot.offers.values()))
+                    if not self._stale(offer):
+                        break
+                    self._remove_arrival(offer)
+                if self._parent_source(slot.arrival) and slot.offers:
+                    blocked.add(slot.arrival.order)
             return next(
                 a
                 for a in self._arrivals
@@ -490,7 +500,11 @@ class Interpreter(SismicInterpreter):
             }
             for other in self._parent_inputs[start:end]:
                 parent = self._parent_source(other)
-                if parent in owners and owners[parent] is not other:
+                if (
+                    parent in owners
+                    and owners[parent] is not other
+                    and other.tag >= owners[parent].tag
+                ):
                     raise ValueError(
                         f"Overlapping retained occurrences for {parent}"
                     )
@@ -538,17 +552,6 @@ class Interpreter(SismicInterpreter):
 
     def _compute_steps(self) -> list[MicroStep]:
         self._own_positions.clear()
-        if len(self._holds) > 1:
-            # Give independent slots a turn between macrosteps. An ancestor
-            # remains blocked while a descendant retains one of its offers.
-            self._holds.append(self._holds.pop(0))
-            held_orders = {slot.arrival.order for slot in self._holds}
-            index = next(
-                i
-                for i, slot in enumerate(self._holds)
-                if held_orders.isdisjoint(slot.offers)
-            )
-            self._holds.insert(0, self._holds.pop(index))
         head = self._offer()
         if self._initialized and head is not None and head.tag <= self._cursor:
             head = self._admit_tie(head)
@@ -640,28 +643,14 @@ class Interpreter(SismicInterpreter):
             self._phase_tag = self._entry_tag = self._cursor
             return super()._compute_steps()
 
-        slot = self._holds[0] if self._holds else None
-        if slot is not None:
+        if self._holds:
             self._freeze_arrivals(self._cursor)
             self._check_overlap()
-        automatic = super()._select_transitions(
-            None,
-            self._configuration
-            if slot is None
-            else slot.continuations.intersection(self._configuration),
-        )
-        if slot is not None:
-            slot.continuations.clear()
+        automatic = super()._select_transitions(None, self._configuration)
         if automatic:
-            if (
-                not self._holds
-                and self._arrivals
-                and self._arrivals[0].tag <= self._cursor
-            ):
-                self._admit_parents(
-                    self._arrivals[0].tag, (t.source for t in automatic)
-                )
-            self._freeze_arrivals(self._cursor)
+            if not self._holds:
+                self._freeze_arrivals(self._cursor)
+            self._admit_during_automatic(automatic)
             self._phase_tag = self._cursor
             self._entry_tag = (self._cursor[0], self._cursor[1] + 1)
             return self._create_steps(None, self._sort_transitions(automatic))
@@ -669,13 +658,10 @@ class Interpreter(SismicInterpreter):
         head = self._offer()
         if head is None or head.tag[0] > self.time:
             return []
-        if slot is None:
-            head = self._admit_tie(head)
-            # We just checked the whole configuration for automatic work.
-            # From here, only newly selected work can prolong these holds.
-            for new_hold in self._holds:
-                new_hold.continuations.clear()
-            slot = self._holds[0] if self._holds else None
+        head = self._admit_tie(head)
+        slot = next(
+            (h for h in self._holds if h.arrival is head), None
+        ) or next((h for h in self._holds if head.order in h.offers), None)
         tag = head.tag
         if slot is not None and head is slot.arrival:
             self._holds.remove(slot)
@@ -714,9 +700,7 @@ class Interpreter(SismicInterpreter):
         for arrival in self._arrivals:
             if arrival.tag != tag:
                 break
-            if arrival.order not in held and (
-                slot is None or not self._stale(arrival)
-            ):
+            if arrival.order not in held and not self._stale(arrival):
                 group.append(arrival)
         for arrival in group:
             if arrival.dispatch_tag is None:
@@ -802,18 +786,6 @@ class Interpreter(SismicInterpreter):
             siblings = self._runtime_metadata["region_children"][step.parent]
             if self._configuration.isdisjoint(siblings):
                 self._completed_parents.add(step.parent)
-        for slot in self._holds:
-            if slot.parent in step.exited_states:
-                slot.offers.clear()
-                slot.continuations.clear()
-            elif slot.parent in self._configuration:
-                for name in (*step.entered_states, *step.exited_states):
-                    lineage = self.statechart.ancestors_for(name)
-                    if slot.parent in lineage:
-                        slot.continuations.update(
-                            lineage[: lineage.index(slot.parent) + 1]
-                        )
-                        slot.continuations.add(name)
         if step.entered_states:
             self._cursor = max(self._cursor, self._entry_tag)
         return result

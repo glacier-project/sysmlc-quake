@@ -195,15 +195,24 @@ def test_nonterminating_child_does_not_release_on_step_cap(
     assert runtime.logical_tag == (0.5, 7)
 
 
-def test_unrelated_automatic_cycle_does_not_hold_parent(
-    capsys: pytest.CaptureFixture[str],
+@pytest.mark.parametrize("delay", [0, 1])
+@pytest.mark.parametrize("extra_parent", [False, True])
+def test_full_configuration_cycle_preserves_pending_parent(
+    delay: int, extra_parent: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
     runtime = machine("Independent")
-    runtime.queue_at(1, 0, "Go", "Stop")
-    runtime.clock.time = 1
-    runtime.execute(max_steps=4)
-    assert "stopped" in runtime.configuration
-    assert marks(capsys) == [30]
+    if extra_parent:
+        runtime.queue_at(1, 0, "Other")
+    runtime.queue_at(1, 0, "Go").queue_at(1, delay, "Stop")
+    for cap in (2, 4):
+        trace, reason = run_to_quiescence(
+            {"m": runtime}, runtime.clock, max_steps=cap, until=1
+        )
+        assert reason == StopReason.STEP_CAP
+        assert len(trace) == cap
+        assert 1 in runtime.pending_times()
+        assert marks(capsys) == []
+        assert "stopped" not in runtime.configuration
 
 
 def test_natural_join_invalidates_stop(
@@ -219,7 +228,7 @@ def test_natural_join_invalidates_stop(
     assert marks(capsys) == [10, 1, 12]
 
 
-def test_shared_candidate_lookahead_excludes_held_parent(
+def test_mixed_source_competition_keeps_ordinary_lookahead(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     runtime = machine()
@@ -228,8 +237,8 @@ def test_shared_candidate_lookahead_excludes_held_parent(
     )
     runtime.clock.time = 0.5
     runtime.execute()
-    assert marks(capsys) == [10, 1, 12, 19]
-    assert "stopped" in runtime.configuration
+    assert marks(capsys) == [10, 7, 1, 8, 12]
+    assert "stopped" not in runtime.configuration
 
 
 def test_future_tie_freezes_after_automatic_entry(
@@ -255,17 +264,6 @@ def test_uncontended_parent_alternatives_still_use_declaration_priority(
     assert steps[0].event is not None
     assert steps[0].event.name == "Stop"
     assert marks(capsys)[:2] == [70, 7]
-
-
-def test_independent_held_parent_can_release_during_peer_cycle(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    runtime = machine("Independent")
-    runtime.queue_at(1, 0, "Other", "Stop", "Go")
-    runtime.clock.time = 1
-    runtime.execute(max_steps=6)
-    assert marks(capsys) == [30]
-    assert "stopped" in runtime.configuration
 
 
 @pytest.mark.parametrize("inspect", [True, False])
@@ -395,3 +393,75 @@ def test_stale_timer_is_not_admitted_as_a_child_offer(
     runtime.clock.time = 1
     runtime.execute()
     assert marks(capsys) == [12, 19]
+
+
+@pytest.mark.parametrize("delay", [0, 1])
+def test_finite_peer_chain_has_automatic_priority(
+    delay: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runtime = machine("UnrelatedChain")
+    runtime.queue_at(1, 0, "Go").queue_at(1, delay, "Stop")
+    runtime.clock.time = 1
+    runtime.execute()
+    assert marks(capsys) == [156]
+
+
+@pytest.mark.parametrize("order", [("B", "Stop"), ("Stop", "B")])
+def test_sibling_change_observes_tied_write(
+    order: tuple[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    runtime = machine("Change")
+    runtime.queue_at(1, 0, *order)
+    runtime.clock.time = 1
+    runtime.execute()
+    assert marks(capsys) == [5]
+
+
+def test_parent_timer_competes_by_declaration(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine("ParentTimer")
+    runtime.queue_at(1, 0, "B", "Stop")
+    runtime.clock.time = 1
+    runtime.execute()
+    assert marks(capsys) == [0]
+    assert "timeout" in runtime.configuration
+
+
+def test_two_actual_claimants_precede_mixed_bypass(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine("MixedLow")
+    runtime.queue_at(1, 0, "Stop", "Shared", "Stop")
+    runtime.clock.time = 1
+    with pytest.raises(
+        ValueError, match="Overlapping retained occurrences for p"
+    ):
+        runtime.execute()
+    assert marks(capsys) == []
+
+
+def test_parent_alternative_outranks_mixed_fallback(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine("MixedLow")
+    runtime.queue_at(1, 0, "Stop", "Shared")
+    runtime.clock.time = 1
+    runtime.execute()
+    assert marks(capsys) == [30, 1, 40]
+    assert "stopped" in runtime.configuration
+
+
+def test_two_successive_parent_inputs_during_selected_chain(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine("BusyOverlap")
+    runtime.queue_at(1, 0, "B").queue_at(1, 1, "Stop").queue_at(1, 2, "Stop")
+    runtime.clock.time = 1
+    runtime.execute(max_steps=2)
+    assert "p::y" in runtime.configuration
+    with pytest.raises(
+        ValueError, match="Overlapping retained occurrences for p"
+    ):
+        runtime.execute_once()
+    assert marks(capsys) == []
