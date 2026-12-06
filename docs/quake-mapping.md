@@ -490,7 +490,9 @@ leaves the checkpoint open.
 **Settlement for parent-only signals (P21).** When a signal has one eligible
 source, a composite or parallel state, Quake admits the eligible descendant
 inputs already offered at its logical tag before dispatching that signal.
-This applies even when the signal was queued first. The interpreter retains
+This applies even when the signal was queued first. An unrelated input
+earlier in the tie keeps its position relative to the descendant offers.
+The interpreter retains
 the original occurrence while those offers and their selected finite entries,
 automatic transitions and natural exits finish. A declined child offer or a
 cancelled timer retires its obligation. For example, suppose the first and
@@ -511,9 +513,11 @@ including release raises a diagnostic before the parent guard runs. Ordinary
 later child arrivals remain queued. This can avoid a later-child overtaking
 error observed in Rosetta's native targets. Ordinary tied parent alternatives
 still compete by declaration priority when no child processing requires a hold.
-Parent time and change triggers and signals shared across sources retain their
-existing dispatch behavior. Forced cleanup follows the existing selected
-departure path.
+Retention has two scheduling limits in this implementation. A timer or a
+mixed child/parent signal competing at the retaining source can bypass ordinary
+same-source ranking. Automatic work outside the active hold can also run later
+than in unheld dispatch, including a sibling change-trigger sample. Forced
+cleanup follows the existing selected departure path.
 
 Tied inputs competing at a shared source still use Quake's event arbitration.
 If X heads the queue and Stop behind it also matches X's source, arbitration

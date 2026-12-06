@@ -153,7 +153,6 @@ class Interpreter(SismicInterpreter):
         self._parent_inputs: list[_Arrival] = []
         self._checked_parent_tag: Tag = (-1, 0)
         self._admitted_tag: Tag | None = None
-        self._frozen_tag: Tag = (-1, 0)
         self._holds: list[_ParentHold] = []
         self._order = 0
         self._cursor: Tag = (clock.time if clock is not None else 0, 0)
@@ -279,8 +278,6 @@ class Interpreter(SismicInterpreter):
 
     def _append(self, event: Event, tag: Tag) -> None:
         arrival = _Arrival(tag, self._order, event)
-        if tag <= self._frozen_tag:
-            arrival.eligible = self._activation_snapshot(tag)
         if (
             event.name in self._parent_signals
             and TICK_METADATA_KEY not in event.data
@@ -323,20 +320,17 @@ class Interpreter(SismicInterpreter):
         self._activation_tags[state] = self._entry_tag
 
     def _freeze_arrivals(self, tag: Tag) -> None:
-        if tag <= self._frozen_tag:
-            return
-        start = bisect_right(
-            self._arrivals, self._frozen_tag, key=lambda a: a.tag
-        )
-        end = bisect_right(self._arrivals, tag, lo=start, key=lambda a: a.tag)
+        # Only arrivals present at this selector boundary share a snapshot.
+        # Sends buffered during a transition must see its initial descent.
         previous = None
-        for arrival in self._arrivals[start:end]:
-            if arrival.tag != previous:
-                snapshot = self._activation_snapshot(arrival.tag)
-                previous = arrival.tag
+        for arrival in self._arrivals:
+            if arrival.tag > tag:
+                break
             if arrival.eligible is None:
+                if arrival.tag != previous:
+                    snapshot = self._activation_snapshot(arrival.tag)
+                    previous = arrival.tag
                 arrival.eligible = snapshot
-        self._frozen_tag = tag
 
     def _activation_snapshot(self, tag: Tag) -> dict[str, int]:
         return {
@@ -451,9 +445,20 @@ class Interpreter(SismicInterpreter):
             while slot.offers:
                 child = next(iter(slot.offers.values()))
                 if not self._stale(child):
-                    return child
+                    break
                 self._remove_arrival(child)
-            return slot.arrival
+            # Preserve the queue order of all other occurrences. The active
+            # parent can be offered once its original children have retired.
+            blocked = {
+                pending.arrival.order
+                for pending in self._holds
+                if pending is not slot or pending.offers
+            }
+            return next(
+                a
+                for a in self._arrivals
+                if a.order not in blocked and not self._stale(a)
+            )
         return self._arrivals[0] if self.next_event_time() is not None else None
 
     def _remove_arrival(self, arrival: _Arrival) -> None:
@@ -705,10 +710,14 @@ class Interpreter(SismicInterpreter):
                 return self._delivery_steps(head, head_transitions)
         self._freeze_arrivals(tag)
         group: list[_Arrival] = []
-        for arrival in self._arrivals if slot is None else slot.offers.values():
+        held = {pending.arrival.order for pending in self._holds}
+        for arrival in self._arrivals:
             if arrival.tag != tag:
                 break
-            group.append(arrival)
+            if arrival.order not in held and (
+                slot is None or not self._stale(arrival)
+            ):
+                group.append(arrival)
         for arrival in group:
             if arrival.dispatch_tag is None:
                 arrival.dispatch_tag = max(self._cursor, tag)
@@ -765,14 +774,6 @@ class Interpreter(SismicInterpreter):
     def _delivery_steps(
         self, chosen: _Arrival, transitions: list[Transition]
     ) -> list[MicroStep]:
-        for slot in self._holds:
-            if chosen.tag > slot.arrival.tag and any(
-                slot.parent in self.statechart.ancestors_for(t.source)
-                for t in transitions
-            ):
-                raise ValueError(
-                    f"Later child acceptance crosses a retained occurrence for {slot.parent}"
-                )
         self._selected = chosen
         if chosen.dispatch_tag is None:
             chosen.dispatch_tag = max(self._cursor, chosen.tag)

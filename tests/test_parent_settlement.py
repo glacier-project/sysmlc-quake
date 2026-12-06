@@ -12,6 +12,7 @@ from sysmlc_quake import build_statechart
 from sysmlc_quake.coordinator import StopReason, run_to_quiescence
 from sysmlc_quake.events import payload_event
 from sysmlc_quake.runtime import Interpreter
+from tests import _load_inline_model
 
 FIXTURE = Path(__file__).parent / "fixtures" / "parent-settlement"
 
@@ -60,6 +61,10 @@ def test_parent_reads_settled_writes_once(
         n for n in names if n != "Stop"
     ] + ["Stop", "Notice"]
     assert "stopped" in runtime.configuration
+    notice = next(
+        s.event for s in steps if s.event and s.event.name == "Notice"
+    )
+    assert notice._sysmlc_payload.value == 107
     assert runtime.activation_tag("stopped") == (0.5, 2)
 
 
@@ -103,9 +108,11 @@ def test_later_child_waits_behind_retained_parent(
     assert marks(capsys) == [2, 32, 10, 21]
 
 
-@pytest.mark.parametrize("microstep", [0, 1, 2])
+@pytest.mark.parametrize(
+    ("microstep", "expected"), [(0, []), (1, []), (2, [2])]
+)
 def test_second_slot_claimant_through_release_is_diagnosed(
-    microstep: int, capsys: pytest.CaptureFixture[str]
+    microstep: int, expected: list[int], capsys: pytest.CaptureFixture[str]
 ) -> None:
     runtime = machine()
     runtime.queue_at(
@@ -117,7 +124,7 @@ def test_second_slot_claimant_through_release_is_diagnosed(
         ValueError, match="Overlapping retained occurrences for p"
     ):
         runtime.execute()
-    assert marks(capsys) in ([], [2])
+    assert marks(capsys) == expected
 
 
 def test_nested_release_and_old_generation(
@@ -261,7 +268,9 @@ def test_independent_held_parent_can_release_during_peer_cycle(
     assert "stopped" in runtime.configuration
 
 
+@pytest.mark.parametrize("inspect", [True, False])
 def test_cancelled_timer_retires_while_a_hold_is_paused(
+    inspect: bool,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     runtime = machine(initialize=False)
@@ -273,6 +282,116 @@ def test_cancelled_timer_retires_while_a_hold_is_paused(
     runtime.execute(max_steps=1)
     # A left its timed source. Inspecting pending times also discards its
     # now-obsolete timer, which was originally part of the admitted tie.
-    assert runtime.pending_times() == (1, 1)
+    if inspect:
+        assert runtime.pending_times() == (1, 1)
     runtime.execute()
     assert marks(capsys) == [10, 1, 12, 19]
+
+
+def test_claim_at_release_after_cap(capsys: pytest.CaptureFixture[str]) -> None:
+    runtime = machine()
+    runtime.queue_at(
+        0.5, 0, "B", "Refuse", payload_event("Stop", {"id": 30, "want": 99})
+    )
+    runtime.clock.time = 0.5
+    runtime.execute(max_steps=3)
+    assert marks(capsys) == [10, 2]
+    runtime.queue_at(*runtime.logical_tag, "Other")
+    with pytest.raises(
+        ValueError, match="Overlapping retained occurrences for p"
+    ):
+        runtime.execute()
+    assert marks(capsys) == []
+
+
+@pytest.mark.parametrize(
+    ("events", "expected"),
+    [
+        (("Other", "B", "Stop"), 32),
+        (("Stop", "Other", "B"), 32),
+        (("Other", "Stop", "B"), 32),
+        (("B", "Other", "Stop"), 23),
+    ],
+)
+def test_unrelated_input_keeps_queue_order(
+    events: tuple[str, ...], expected: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runtime = machine("Unrelated")
+    runtime.queue_at(0.5, 0, *events)
+    runtime.clock.time = 0.5
+    runtime.execute()
+    assert marks(capsys) == [expected]
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("yaml", [False, True])
+def test_tied_send_observes_completed_initial_entry(
+    tmp_path: Path, held: bool, yaml: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    parent = (
+        "transition first p accept Stop if record(30) == 99 then stopped;"
+        if held
+        else ""
+    )
+    model = _load_inline_model(
+        tmp_path,
+        """package Lag {
+        private import ScalarValues::*;
+        calc def record { in value : Integer; return : Integer; }
+        item def X; item def Y; item def Stop; item def K { attribute id : Integer; }
+        state def M {
+            port own; attribute observed : Integer := 0;
+            entry; then p;
+            state p parallel {
+                state firstRegion { entry; then a; state a; state b; state c;
+                    transition first a accept X then b;
+                    transition first b then c;
+                }
+                state secondRegion { entry; then w; state w;
+                    state v { entry; then initialChild; state initialChild; state received;
+                        transition first initialChild accept k : K
+                            do assign observed := record(k.id) then received;
+                    }
+                    transition first w accept Y do send new K(id=7) to own then v;
+                }
+            }
+            state stopped;
+            PARENT
+        }
+    }""".replace("PARENT", parent),
+    )
+    chart = build_statechart(
+        model,
+        "Lag::M",
+        external=[ForeignArtifact(FIXTURE / "settlement_marks.py", "python")],
+    )
+    runtime = Interpreter(
+        import_from_yaml(export_to_yaml(chart)) if yaml else chart
+    )
+    runtime.execute()
+    events = ("X", "Stop", "Y") if held else ("X", "Y")
+    runtime.queue_at(0.5, 0, *events, payload_event("K", {"id": 1}))
+    runtime.clock.time = 0.5
+    steps = runtime.execute()
+    assert [
+        s.event._sysmlc_payload.id
+        for s in steps
+        if s.event and s.event.name == "K"
+    ] == [1, 7]
+    assert marks(capsys) == ([30, 7] if held else [7])
+    assert "p::secondRegion::v::received" in runtime.configuration
+
+
+def test_stale_timer_is_not_admitted_as_a_child_offer(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine(initialize=False)
+    runtime.queue_at(0.5, 0, "A")
+    runtime.queue_at(1, 0, payload_event("Stop", {"id": 7, "want": 19}), "B")
+    runtime.execute()
+    runtime.clock.time = 0.5
+    runtime.execute()
+    assert marks(capsys) == [10, 1]
+    runtime.clock.time = 1
+    runtime.execute()
+    assert marks(capsys) == [12, 19]

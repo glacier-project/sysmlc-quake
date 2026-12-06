@@ -3,7 +3,7 @@ package Settlement {
     private import SI::*;
     calc def record { in value : Integer; return : Integer; }
     item def A; item def B; item def Refuse; item def Go; item def Inner;
-    item def Shared; item def BJoin; item def Other; item def Begin; item def Kick; item def Notice;
+    item def Shared; item def BJoin; item def Other; item def Begin; item def Kick; item def Notice { attribute value : Integer; }
     item def Stop { attribute id : Integer; attribute want : Integer; }
 
     state def Parallel {
@@ -36,7 +36,7 @@ package Settlement {
         transition first p if joining and sequence == 12 then joined;
         transition first p accept Shared if false then stopped;
         transition first p accept s : Stop if record(sequence + s.id) == s.want
-            do send new Notice() to own then stopped;
+            do send new Notice(value = s.id + 100) to own then stopped;
         transition first p accept Other if record(70) == 70 then stopped;
     }
 
@@ -89,5 +89,25 @@ package Settlement {
         }
         state stopped;
         transition first p accept Stop if record(30) == 30 then stopped;
+    }
+
+    state def Unrelated {
+        attribute log : Integer := 0;
+        entry; then g;
+        state g parallel {
+            state left {
+                entry; then p;
+                state p {
+                    entry; then w; state w; state d;
+                    transition first w accept B do assign log := log * 10 + 2 then d;
+                }
+                state halted;
+                transition first p accept Stop if record(log) == 99 then halted;
+            }
+            state right {
+                entry; then q; state q; state q2;
+                transition first q accept Other do assign log := log * 10 + 3 then q2;
+            }
+        }
     }
 }
