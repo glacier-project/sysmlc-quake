@@ -524,8 +524,7 @@ class Interpreter(SismicInterpreter):
                 )
                 if (
                     owner is not None
-                    and owner is not other
-                    and other.tag >= owner.tag
+                    and (other.tag, other.order) > (owner.tag, owner.order)
                     and self._parent_source(owner) == parent
                 ):
                     raise ValueError(

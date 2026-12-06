@@ -530,7 +530,10 @@ def test_busy_rescan_preserves_original_bypass(
     assert marks(capsys) == [1, 40, 30, 52]
 
 
+@pytest.mark.parametrize(("fresh", "read"), [("Quit", 72), ("Halt", 52)])
 def test_new_parent_after_cap_does_not_readmit_an_earlier_parent(
+    fresh: str,
+    read: int,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     runtime = machine("Missed")
@@ -538,12 +541,12 @@ def test_new_parent_after_cap_does_not_readmit_an_earlier_parent(
     runtime.clock.time = 1
     runtime.execute(max_steps=1)
     assert runtime.logical_tag == (1, 0)
-    # Halt had no child offer at its admission boundary. The fresh Quit
-    # sees both Halt and C while Halt retains its ordinary queue position.
-    runtime.queue_at(1, 0, "Quit", "C")
+    # Halt had no child offer at its admission boundary. The fresh parent
+    # sees C while the earlier Halt retains its ordinary queue position.
+    runtime.queue_at(1, 0, fresh, "C")
     assert [s.event.name for s in runtime.execute() if s.event] == [
         "Halt",
         "C",
-        "Quit",
+        fresh,
     ]
-    assert marks(capsys) == [50, 72]
+    assert marks(capsys) == [50, read]
