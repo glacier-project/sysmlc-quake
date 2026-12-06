@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 import syside
@@ -987,6 +988,68 @@ _SHADOWED_BUILTINS = frozenset(
 )
 
 
+def _state_lineage(state: syside.StateUsage) -> list[syside.StateUsage]:
+    """Return the nested state usages from the outermost through state."""
+    lineage = [state]
+    while isinstance(parent := lineage[-1].owning_type, syside.StateUsage):
+        lineage.append(parent)
+    lineage.reverse()
+    return lineage
+
+
+def _check_deep_entry(transition: syside.TransitionUsage) -> None:
+    """Reject an explicit target that skips a fresh state's initial child."""
+    source = transition.source
+    succession = transition.succession
+    if not isinstance(source, syside.StateUsage) or succession is None:
+        return
+    targets = succession.targets.collect()
+    if len(targets) != 1:
+        return
+    target = targets[0].feature_target
+    if not isinstance(target, syside.StateUsage) or not isinstance(
+        target.owning_type, syside.StateUsage
+    ):
+        return
+
+    source_path = _state_lineage(source)
+    target_path = _state_lineage(target)
+    machine = source_path[0].owning_type
+    if not isinstance(machine, syside.StateDefinition) or (
+        machine != target_path[0].owning_type
+    ):
+        return
+    common: syside.StateDefinition | syside.StateUsage = machine
+    for index, (left, right) in enumerate(
+        zip(source_path, target_path, strict=False)
+    ):
+        if left != right:
+            fresh_path = target_path[index:]
+            break
+        common = left
+    else:
+        # A self or ancestor endpoint does not establish a fresh branch.
+        return
+    if common.is_parallel:
+        # The target region may already be active alongside the source.
+        return
+
+    # Distinct branches under an exclusive state cannot both be active.
+    for parent, child in pairwise(fresh_path):
+        if parent.is_parallel:
+            continue
+        initial = states.declared_initial(parent, check_all_routes=True)
+        if initial is not None and initial != child:
+            raise UnsupportedConstructError(
+                f"transition {states.state_path(machine, source)!r} -> "
+                f"{states.state_path(machine, target)!r} enters a "
+                "composite state from outside (deep entry): "
+                f"{states.state_path(machine, parent)!r} declares "
+                f"initial child {initial.name!r}, but the target "
+                f"requires child {child.name!r}."
+            )
+
+
 def _reject_unmapped_members(
     container: syside.StateDefinition | syside.StateUsage,
 ) -> None:
@@ -1000,9 +1063,11 @@ def _reject_unmapped_members(
         UnsupportedConstructError: If a standalone ``first A then B;``
             succession (no ``transition`` keyword), an asserted constraint
             in a transition body, or a state usage typed by
-            a ``state def`` (submachine reuse) is found.
+            a ``state def`` (submachine reuse) is found, or a deep target
+            conflicts with a fresh composite's declared initial child.
     """
     for transition in transitions.container_transitions(container):
+        _check_deep_entry(transition)
         for member in transition.owned_features.collect():
             if isinstance(member, syside.ConstraintUsage):
                 raise UnsupportedConstructError(

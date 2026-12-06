@@ -25,7 +25,13 @@ def test_shared_model_scenario(scenario: Scenario, tmp_path: Path) -> None:
     validate_scenario(scenario, "quake", tmp_path)
 
 
-@pytest.mark.parametrize("example", SM_EXAMPLES, ids=lambda e: e.dir_name)
+@pytest.mark.parametrize(
+    "example",
+    # SM08 mixes accepted machines with a deep-entry rejection; its
+    # per-machine initialization checks live in test_sm08_nested_composite.
+    [e for e in SM_EXAMPLES if e.dir_name != "sm08-nested-composite"],
+    ids=lambda e: e.dir_name,
+)
 def test_shared_corpus_initialization(example: SmExample) -> None:
     validate_quake_initialization(f"sm-examples/{example.dir_name}")
 
