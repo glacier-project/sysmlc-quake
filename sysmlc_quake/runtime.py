@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from bisect import insort_right
+from bisect import bisect_left, bisect_right, insort_right
 from dataclasses import dataclass
 from math import isfinite
 from typing import TYPE_CHECKING, Any
@@ -43,6 +43,19 @@ class _Arrival:
     order: int
     event: Event
     eligible: dict[str, int] | None = None
+    dispatch_tag: Tag | None = None
+    tie_classified: bool = False
+    claimed_source: str | None = None
+
+
+@dataclass
+class _ParentHold:
+    """One parent occurrence and the tied descendant offers it awaits."""
+
+    parent: str
+    arrival: _Arrival
+    offers: dict[int, _Arrival]
+    shared_sources: set[str]
     dispatch_tag: Tag | None = None
 
 
@@ -129,6 +142,22 @@ class Interpreter(SismicInterpreter):
         self._ready_regions: dict[str, dict[str, str]] = {}
         self._checkpoint_input: Tag | None = None
         self._arrivals: list[_Arrival] = []
+        # Every arrival before this bound has its eligibility snapshot.
+        self._next_snapshot: Tag | None = None
+        self._sources: dict[str, set[str]] = {}
+        self._parent_signals: set[str] = set()
+        for transition in statechart.transitions:
+            if transition.event is not None:
+                self._sources.setdefault(transition.event, set()).add(
+                    transition.source
+                )
+                if statechart.children_for(transition.source):
+                    self._parent_signals.add(transition.event)
+        self._parent_inputs: list[_Arrival] = []
+        self._checked_parent_tag: Tag = (-1, 0)
+        self._classified_head_tag: Tag | None = None
+        self._claimants: dict[str, _Arrival] = {}
+        self._holds: list[_ParentHold] = []
         self._order = 0
         self._cursor: Tag = (clock.time if clock is not None else 0, 0)
         self._phase_tag = self._cursor
@@ -224,15 +253,21 @@ class Interpreter(SismicInterpreter):
 
     def pending_times(self) -> tuple[float, ...]:
         """Return scheduled times after discarding obsolete timer instances."""
-        self._arrivals[:] = [
-            arrival for arrival in self._arrivals if not self._stale(arrival)
-        ]
+        stale = [arrival for arrival in self._arrivals if self._stale(arrival)]
+        if stale:
+            expired = {arrival.order for arrival in stale}
+            self._arrivals[:] = [
+                a for a in self._arrivals if a.order not in expired
+            ]
+            for slot in self._holds:
+                for order in expired:
+                    slot.offers.pop(order, None)
         return tuple(arrival.tag[0] for arrival in self._arrivals)
 
     def next_event_time(self) -> float | None:
         """Return the earliest scheduled time, discarding obsolete heads."""
         while self._arrivals and self._stale(self._arrivals[0]):
-            self._arrivals.pop(0)
+            self._remove_arrival(self._arrivals[0])
         return self._arrivals[0].tag[0] if self._arrivals else None
 
     def _stale(self, arrival: _Arrival) -> bool:
@@ -246,11 +281,22 @@ class Interpreter(SismicInterpreter):
         )
 
     def _append(self, event: Event, tag: Tag) -> None:
-        insort_right(
-            self._arrivals,
-            _Arrival(tag, self._order, event),
-            key=lambda arrival: (arrival.tag, arrival.order),
-        )
+        arrival = _Arrival(tag, self._order, event)
+        if self._next_snapshot is None or tag < self._next_snapshot:
+            self._next_snapshot = tag
+        if (
+            event.name in self._parent_signals
+            and TICK_METADATA_KEY not in event.data
+        ):
+            if tag == self._classified_head_tag:
+                self._classified_head_tag = None
+            if self._claimants and tag <= self._checked_parent_tag:
+                # A caller resumed a paused position with another claimant.
+                self._checked_parent_tag = (-1, 0)
+            insort_right(
+                self._parent_inputs, arrival, key=lambda a: (a.tag, a.order)
+            )
+        insort_right(self._arrivals, arrival, key=lambda a: (a.tag, a.order))
         self._order += 1
 
     def _queue_event(self, event: Event) -> None:
@@ -282,11 +328,24 @@ class Interpreter(SismicInterpreter):
         self._activation_tags[state] = self._entry_tag
 
     def _freeze_arrivals(self, tag: Tag) -> None:
-        for arrival in self._arrivals:
+        # Only arrivals present at this selector boundary share a snapshot.
+        # Sends buffered during a transition must see its initial descent.
+        first = self._next_snapshot
+        if first is None or tag < first:
+            return
+        start = bisect_left(self._arrivals, first, key=lambda a: a.tag)
+        previous = None
+        self._next_snapshot = None
+        for index in range(start, len(self._arrivals)):
+            arrival = self._arrivals[index]
             if arrival.tag > tag:
+                self._next_snapshot = arrival.tag
                 break
             if arrival.eligible is None:
-                arrival.eligible = self._activation_snapshot(arrival.tag)
+                if arrival.tag != previous:
+                    snapshot = self._activation_snapshot(arrival.tag)
+                    previous = arrival.tag
+                arrival.eligible = snapshot
 
     def _activation_snapshot(self, tag: Tag) -> dict[str, int]:
         return {
@@ -296,13 +355,183 @@ class Interpreter(SismicInterpreter):
         }
 
     def _matching_sources(self, arrival: _Arrival) -> set[str]:
-        eligible = self._eligible_states(arrival)
+        assert arrival.eligible is not None
         return {
-            transition.source
-            for transition in self._statechart.transitions
-            if transition.event == arrival.event.name
-            and transition.source in eligible
+            source
+            for source in self._sources.get(arrival.event.name, ())
+            if source in self._configuration
+            and arrival.eligible.get(source) == self._generations[source]
         }
+
+    def _parent_source(self, arrival: _Arrival) -> str | None:
+        """A shared signal remains shared if its child subsequently leaves."""
+        if (
+            arrival.event.name not in self._parent_signals
+            or TICK_METADATA_KEY in arrival.event.data
+        ):
+            return None
+        assert arrival.eligible is not None
+        original = self._sources[arrival.event.name].intersection(
+            arrival.eligible
+        )
+        if len(original) == 1:
+            source = next(iter(original))
+            if (
+                source in self._configuration
+                and self._generations[source] == arrival.eligible[source]
+            ):
+                return source
+        return None
+
+    def _admit_parents(self, tag: Tag, busy: set[str]) -> None:
+        """Freeze only the offers already present at this selector boundary."""
+        self._freeze_arrivals(tag)
+        by_ancestor: dict[str, dict[int, _Arrival]] = {}
+        parents: list[tuple[str, _Arrival]] = []
+        competitors: set[str] = set()
+        seen: set[str] = set()
+        shared: set[str] = set()
+        start = bisect_left(self._arrivals, tag, key=lambda a: a.tag)
+        end = bisect_right(self._arrivals, tag, lo=start, key=lambda a: a.tag)
+        for arrival in self._arrivals[start:end]:
+            if self._stale(arrival):
+                continue
+            sources = self._matching_sources(arrival)
+            shared.update(seen.intersection(sources))
+            seen.update(sources)
+            for source in sources:
+                for ancestor in self.statechart.ancestors_for(source):
+                    by_ancestor.setdefault(ancestor, {})[arrival.order] = (
+                        arrival
+                    )
+            parent = self._parent_source(arrival)
+            if parent is not None:
+                parents.append((parent, arrival))
+            else:
+                competitors.update(sources)
+        claims: dict[str, _Arrival] = {}
+        for parent, arrival in parents:
+            offers = by_ancestor.get(parent, {})
+            if arrival.claimed_source is not None or (
+                parent not in busy and (arrival.tie_classified or not offers)
+            ):
+                continue
+            existing = self._claimants.get(parent)
+            if parent in claims or (
+                existing is not None and self._parent_source(existing) == parent
+            ):
+                raise ValueError(
+                    f"Overlapping retained occurrences for {parent}"
+                )
+            claims[parent] = arrival
+        for _, arrival in parents:
+            arrival.tie_classified = True
+        for parent, arrival in claims.items():
+            # A competitor changes arbitration, not the capacity of an
+            # activation. The original claimant stays registered until consumed.
+            self._claimants[parent] = arrival
+            arrival.claimed_source = parent
+            self._checked_parent_tag = min(self._checked_parent_tag, tag)
+            if parent not in competitors:
+                self._holds.append(
+                    _ParentHold(
+                        parent, arrival, by_ancestor.get(parent, {}), shared
+                    )
+                )
+
+    def _admit_during_automatic(self, transitions: list[Transition]) -> None:
+        # Only a due parent input under actual selected work needs a slot.
+        # Independent automatic rounds need no second scan of the tied batch.
+        if not self._parent_inputs or self._parent_inputs[0].tag > self._cursor:
+            return
+        busy = {
+            parent
+            for transition in transitions
+            for parent in self.statechart.ancestors_for(transition.source)
+        }
+        for pending in self._parent_inputs:
+            if pending.tag > self._cursor:
+                break
+            if pending.claimed_source is not None:
+                continue
+            if self._parent_source(pending) in busy:
+                self._admit_parents(pending.tag, busy)
+                self._check_overlap()
+
+    def _admit_tie(self, head: _Arrival) -> _Arrival:
+        if (
+            self._parent_inputs
+            and self._parent_inputs[0].tag == head.tag
+            and head.tag != self._classified_head_tag
+            and len(self._arrivals) > 1
+            and self._arrivals[1].tag == head.tag
+        ):
+            self._admit_parents(head.tag, set())
+            self._classified_head_tag = head.tag
+            if self._holds:
+                offer = self._offer()
+                assert offer is not None
+                return offer
+        return head
+
+    def _offer(self) -> _Arrival | None:
+        if self._holds:
+            self.next_event_time()
+            blocked = set()
+            for slot in self._holds:
+                while slot.offers:
+                    offer = next(iter(slot.offers.values()))
+                    if not self._stale(offer):
+                        break
+                    self._remove_arrival(offer)
+                if self._parent_source(slot.arrival) and slot.offers:
+                    blocked.add(slot.arrival.order)
+            return next(
+                a
+                for a in self._arrivals
+                if a.order not in blocked and not self._stale(a)
+            )
+        return self._arrivals[0] if self.next_event_time() is not None else None
+
+    def _remove_arrival(self, arrival: _Arrival) -> None:
+        self._arrivals.remove(arrival)
+        if (
+            arrival.event.name in self._parent_signals
+            and TICK_METADATA_KEY not in arrival.event.data
+        ):
+            self._parent_inputs.remove(arrival)
+            parent = arrival.claimed_source
+            if parent is not None and self._claimants.get(parent) is arrival:
+                del self._claimants[parent]
+        for slot in self._holds:
+            slot.offers.pop(arrival.order, None)
+
+    def _check_overlap(self) -> None:
+        # The admission pass checked the initial tie. Inspect subsequent
+        # parent inputs once each as their original positions become due.
+        if self._cursor <= self._checked_parent_tag:
+            return
+        start = bisect_right(
+            self._parent_inputs, self._checked_parent_tag, key=lambda a: a.tag
+        )
+        end = bisect_right(
+            self._parent_inputs, self._cursor, lo=start, key=lambda a: a.tag
+        )
+        if start != end:
+            for other in self._parent_inputs[start:end]:
+                parent = self._parent_source(other)
+                owner = (
+                    self._claimants.get(parent) if parent is not None else None
+                )
+                if (
+                    owner is not None
+                    and (other.tag, other.order) > (owner.tag, owner.order)
+                    and self._parent_source(owner) == parent
+                ):
+                    raise ValueError(
+                        f"Overlapping retained occurrences for {parent}"
+                    )
+        self._checked_parent_tag = self._cursor
 
     def _eligible_states(self, arrival: _Arrival) -> set[str]:
         assert arrival.eligible is not None
@@ -318,7 +547,7 @@ class Interpreter(SismicInterpreter):
             return None
         arrival = self._selected
         if consume:
-            self._arrivals.remove(arrival)
+            self._remove_arrival(arrival)
             self._selected = None
         return arrival.event
 
@@ -346,14 +575,12 @@ class Interpreter(SismicInterpreter):
 
     def _compute_steps(self) -> list[MicroStep]:
         self._own_positions.clear()
+        head = self._offer()
+        if self._initialized and head is not None and head.tag <= self._cursor:
+            head = self._admit_tie(head)
         if self._ready_regions:
             # A selected transition can cancel a timer that was tied with
             # its input. Decide against the live queue before reading guards.
-            head = (
-                self._arrivals[0]
-                if self.next_event_time() is not None
-                else None
-            )
             due: list[MicroStep] = [
                 self._finalize_regions(parent, self._entry_tag)
                 for parent in list(self._ready_regions)
@@ -364,7 +591,7 @@ class Interpreter(SismicInterpreter):
             if due:
                 return due
         previous_tag = self.logical_tag
-        steps = self._select_steps()
+        steps = self._select_steps(head)
         if not self._region_finals:
             return steps
         earlier: list[MicroStep] = []
@@ -431,7 +658,7 @@ class Interpreter(SismicInterpreter):
                 exited.extend((finals[region], region))
         return _RegionExits(parent, exited, tag)
 
-    def _select_steps(self) -> list[MicroStep]:
+    def _select_steps(self, head: _Arrival | None) -> list[MicroStep]:
         if self.time > self._cursor[0]:
             self._ordered_positions.pop(self._cursor[0], None)
             self._cursor = (self.time, 0)
@@ -439,37 +666,64 @@ class Interpreter(SismicInterpreter):
             self._phase_tag = self._entry_tag = self._cursor
             return super()._compute_steps()
 
+        if self._claimants:
+            self._freeze_arrivals(self._cursor)
+            self._check_overlap()
         automatic = super()._select_transitions(None, self._configuration)
         if automatic:
-            self._freeze_arrivals(self._cursor)
+            if not self._claimants:
+                self._freeze_arrivals(self._cursor)
+            self._admit_during_automatic(automatic)
             self._phase_tag = self._cursor
             self._entry_tag = (self._cursor[0], self._cursor[1] + 1)
             return self._create_steps(None, self._sort_transitions(automatic))
 
-        pending = self.next_event_time()
-        if pending is None or pending > self.time:
+        if head is None or head.tag[0] > self.time:
             return []
-        tag = self._arrivals[0].tag
-        head = self._arrivals[0]
+        head = self._admit_tie(head)
+        slot = next(
+            (h for h in self._holds if h.arrival is head), None
+        ) or next((h for h in self._holds if head.order in h.offers), None)
+        tag = head.tag
+        if slot is not None and head is slot.arrival:
+            self._holds.remove(slot)
+            head.dispatch_tag = self._cursor
+            sources = self._matching_sources(head)
+            transitions = (
+                super()._select_transitions(head.event, sources)
+                if sources
+                else []
+            )
+            return self._delivery_steps(head, transitions)
         if head.eligible is None:
             head.eligible = self._activation_snapshot(tag)
-        if not self._matching_sources(head):
+        sources_for_head = self._matching_sources(head)
+        if not sources_for_head:
             # Declining an irrelevant input cannot change any activation.
             # Avoid rescanning an entire tied batch for every such input.
             return self._delivery_steps(head, [])
         head_transitions = super()._select_transitions(
-            head.event, self._eligible_states(head)
+            head.event,
+            self._eligible_states(head) if slot is None else sources_for_head,
         )
         if not head_transitions:
             # Decline this disabled arrival in insertion order. Cross-source
             # ties are not reordered to retry it after another event's effect.
             return self._delivery_steps(head, [])
+        if slot is not None:
+            if slot.dispatch_tag is None:
+                slot.dispatch_tag = max(self._cursor, tag)
+            head.dispatch_tag = slot.dispatch_tag
+            if slot.shared_sources.isdisjoint(sources_for_head):
+                return self._delivery_steps(head, head_transitions)
         self._freeze_arrivals(tag)
         group: list[_Arrival] = []
+        held = {pending.arrival.order for pending in self._holds}
         for arrival in self._arrivals:
             if arrival.tag != tag:
                 break
-            group.append(arrival)
+            if arrival.order not in held and not self._stale(arrival):
+                group.append(arrival)
         for arrival in group:
             if arrival.dispatch_tag is None:
                 arrival.dispatch_tag = max(self._cursor, tag)
@@ -490,7 +744,11 @@ class Interpreter(SismicInterpreter):
         for index, arrival in enumerate(group[1:], start=1):
             if not (sources[index] & related):
                 continue
-            eligible = self._eligible_states(arrival)
+            eligible = (
+                self._eligible_states(arrival)
+                if slot is None
+                else sources[index]
+            )
             candidates.append(
                 (arrival, super()._select_transitions(arrival.event, eligible))
             )

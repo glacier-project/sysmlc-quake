@@ -79,10 +79,10 @@ rules. Input FIFO order is preserved and is never reinterpreted as a tied
 batch. Two tied payloads enabling the same declaration raise a diagnostic;
 their ordering has no supported contract. Trace order among declined tied
 occurrences is not a modeled ordering guarantee.
-The ordering of tied arrivals at different sources is outside this contract.
-It currently follows insertion order, including when internal timers are armed,
-so cross-source interactions must not rely on equal tags alone to establish a
-portable ordering. Specify distinct arrival positions when that order matters.
+Parent-only signal retention below gives descendant offers precedence in a
+contended subtree. Other cross-source ties generally follow insertion order,
+including when internal timers are armed. Specify distinct arrival positions
+when that order matters.
 Declining a false-guard head in insertion order can also change the result of
 unsupported cross-source ties: a later effect may enable a guard at another
 still-active source, but the already declined occurrence is not retried.
@@ -486,12 +486,49 @@ Separate inputs already queued at one logical tag can also complete sibling
 regions together. Quake dispatches those occurrences sequentially. Once a
 region reaches its final state, its exit can wait for the other tied inputs.
 An enabled automatic round starts a new checkpoint. A false automatic guard
-does not. When the next occurrence in the queue has an eligible source at
-the parallel state or its ancestor, Quake closes the pending checkpoint
-before evaluating that occurrence, even if the guard declines. For example,
-with inputs B, Stop, A at one tag, Stop can observe B's region exit before
-A has been dispatched. Rosetta can retain Stop until its children settle,
-leading to a different guard result.
+leaves the checkpoint open.
+
+**Settlement for parent-only signals (P21).** When a signal has one eligible
+source, a composite or parallel state, Quake admits the eligible descendant
+inputs already offered at its logical tag before dispatching that signal.
+This applies even when the signal was queued first. An unrelated input
+earlier in the tie keeps its position relative to the descendant offers.
+The interpreter retains
+the original occurrence while those offers and their selected finite entries,
+automatic transitions and natural exits finish. A declined child offer or a
+cancelled timer retires its obligation. For example, suppose the first and
+second region exits append digits 1 and 2. Queue B, Stop, A at one tag, where
+B and A finish the second and first region respectively. Both exits run in
+declaration order and Stop reads 12 once. An A at a later microstep stays
+queued and cannot contribute its write to that read.
+
+The parent evaluates its alternatives at release, using the original payload
+and eligible activation. Its actions and sends run at the release position.
+A false guard retires the occurrence. Leaving the original parent prevents
+delivery on reentry. A future timer, a waiting child or receipt of a subsequent
+own-port send does not extend the wait. Nested holds release inside-out. A
+step cap preserves a pending hold, including during an automatic cycle.
+
+One occurrence can wait per source activation, including when a parent-only
+signal arrives during an already selected descendant automatic chain. A
+second occurrence requiring that slot through release raises a diagnostic
+before the parent guard runs. Ordinary later child arrivals stay queued.
+Rosetta can instead diagnose later-child overtaking.
+
+A live same-tag timer or shared signal that also matches the parent competes
+through ordinary same-source arbitration. Quake determines eligibility from
+the arrival's original activations before evaluating guards. Two parent-only
+occurrences requiring one slot still collide when the competitor is tied to
+either occurrence. A pending slot at another source leaves a parent-only tie
+eligible for its own settlement.
+
+Local settlement makes a retained parent eligible for dispatch. Quake first
+checks automatic transitions across the full active configuration, including
+sibling change triggers. Finite independent work can therefore precede the
+parent read. A nonterminating independent automatic cycle can postpone
+dispatch indefinitely, including across step caps. Independent-scope dispatch
+priority and shared child/parent fallback remain distinct policy questions
+across targets. Forced cleanup follows the existing selected departure path.
 
 Tied inputs competing at a shared source still use Quake's event arbitration.
 If X heads the queue and Stop behind it also matches X's source, arbitration
