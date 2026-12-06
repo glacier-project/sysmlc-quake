@@ -719,7 +719,6 @@ class Interpreter(SismicInterpreter):
         if (
             head.event.name in self._parent_signals
             and TICK_METADATA_KEY in head.event.data
-            and not self._holds
             and len(self._arrivals) > 1
             and self._arrivals[1].tag == head.tag
         ):
@@ -847,9 +846,13 @@ class Interpreter(SismicInterpreter):
         """Let an already-due arrival at a child's natural final run first."""
         others = group[1:]
         sources = [self._matching_sources(arrival) for arrival in others]
-        if any(parent in matches for matches in sources):
-            # A competing arrival at the watchdog source uses ordinary
-            # same-source declaration priority.
+        if any(
+            parent in matches and TICK_METADATA_KEY not in arrival.event.data
+            for arrival, matches in zip(others, sources, strict=True)
+        ):
+            # A signal competing with the watchdog retains ordinary
+            # same-source declaration priority. Other watchdogs can wait
+            # together and arbitrate normally if completion declines.
             return
         finals = {
             child
@@ -873,9 +876,19 @@ class Interpreter(SismicInterpreter):
                 for i, other in enumerate(sources)
             ):
                 continue
-            possible = self.statechart.transitions_with(
-                others[index].event.name
-            )
+            arrival = others[index]
+            # A paused parent hold only waits for its original child offers.
+            # A later offer at that same tag cannot join its admitted batch.
+            if any(
+                arrival.order not in slot.offers
+                and any(
+                    slot.parent in self.statechart.ancestors_for(source)
+                    for source in matches
+                )
+                for slot in self._holds
+            ):
+                continue
+            possible = self.statechart.transitions_with(arrival.event.name)
             if all(t.target in finals for t in possible if t.source in matches):
                 group.insert(0, group.pop(index + 1))
                 return

@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 from sismic.io import export_to_yaml, import_from_yaml
+from sysmlc.sysml.loading import load_model
 
 from sysmlc_quake import Interpreter, build_statechart
 from tests import _load_inline_model
@@ -112,3 +113,91 @@ def test_child_signal_due_at_watchdog(tmp_path: Path, yaml: bool) -> None:
         runtime.clock.time = 1
         runtime.execute()
         assert expected in runtime.configuration
+
+
+DEADLINES = Path(__file__).parent / "fixtures/completion-deadline"
+
+
+@pytest.mark.parametrize("yaml", [False, True])
+@pytest.mark.parametrize(
+    ("finish", "first_enabled", "winner"),
+    [
+        (True, True, "joined"),
+        (False, True, "firstTimeout"),
+        (False, False, "secondTimeout"),
+    ],
+)
+def test_two_watchdogs(
+    yaml: bool, finish: bool, first_enabled: bool, winner: str
+) -> None:
+    chart = build_statechart(load_model(DEADLINES), "Watch::Multi")
+    runtime = Interpreter(
+        import_from_yaml(export_to_yaml(chart)) if yaml else chart
+    )
+    runtime.execute()
+    runtime.context["finish"] = finish
+    runtime.context["firstEnabled"] = first_enabled
+    runtime.clock.time = 0.001
+    assert [
+        t.target for step in runtime.execute() for t in step.transitions
+    ] == ["q::done", winner]
+
+
+@pytest.mark.parametrize("yaml", [False, True])
+@pytest.mark.parametrize(
+    ("machine", "joined"),
+    [("Held", "outer::joined"), ("Peer", "p::left::joined")],
+)
+def test_watchdog_during_parent_hold(
+    yaml: bool, machine: str, joined: str
+) -> None:
+    chart = build_statechart(load_model(DEADLINES), f"Watch::{machine}")
+    runtime = Interpreter(
+        import_from_yaml(export_to_yaml(chart)) if yaml else chart
+    )
+    runtime.execute()
+    runtime.queue_at(0.001, 0, "Stop")
+    runtime.clock.time = 0.001
+    steps = runtime.execute()
+    targets = [t.target for step in steps for t in step.transitions]
+    assert joined in targets
+    assert joined in runtime.configuration
+    assert [s.event.name for s in steps if s.event][-1] == "Stop"
+    if machine == "Peer":
+        assert "p::right::work::ready" in runtime.configuration
+
+
+def test_late_child_signal_stays_outside_retained_batch(tmp_path: Path) -> None:
+    model = _load_inline_model(
+        tmp_path,
+        """package Late {
+        private import SI::*;
+        item def Stop; item def Finish;
+        state def M {
+            entry; then outer;
+            state outer {
+                entry; then q;
+                state q {
+                    entry; then a; state a;
+                    transition first a accept Finish then done;
+                }
+                state timed; state joined;
+                transition first q accept after 1 [s] then timed;
+                transition first q then joined;
+            }
+            state stopped;
+            transition first outer accept Stop if false then stopped;
+        }
+    }""",
+    )
+    runtime = Interpreter(build_statechart(model, "Late::M"))
+    runtime.queue_at(1, 0, "Unused", "Stop")
+    runtime.execute()
+    runtime.clock.time = 1
+    runtime.execute(max_steps=1)
+    runtime.queue_at(1, 0, "Finish")
+    steps = runtime.execute()
+    assert [t.target for step in steps for t in step.transitions] == [
+        "outer::timed"
+    ]
+    assert [s.event.name for s in steps if s.event][-2:] == ["Stop", "Finish"]

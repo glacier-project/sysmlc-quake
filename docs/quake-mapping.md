@@ -1465,9 +1465,13 @@ This ordering uses the active sources and the generated final state that
 sets the watched composite's completion flag. Every matching child branch
 for the occurrence must directly target that final. An intermediate state
 may run actions or choose an escape on entry, so it retains ordinary input
-ordering. The interpreter evaluates guards during normal selection. Existing
-same-source input arbitration and retained parent input settlement take
-precedence when those rules also apply.
+ordering. The interpreter evaluates guards during normal selection. Multiple watchdogs at the
+same source wait for the direct completion together. If the completion guard
+declines, the first enabled watchdog in declaration order wins. A competing
+signal at the watchdog source keeps its ordinary priority. When an enclosing
+parent signal is retained, an already admitted child can finish before the
+watchdog. A later child offer cannot join that retained batch. A hold in an
+independent region can settle separately.
 
 And `accept after ... if <guard>`: the `if`
 guard is conjoined after the counter check, and a deadline that arrives while
