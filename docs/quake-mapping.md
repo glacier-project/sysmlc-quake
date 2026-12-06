@@ -474,6 +474,32 @@ This profile choice orders initialization where effects are observable.
 SysML permits concurrent regional progress, and independent state notifications
 can interleave across targets.
 
+A transition that leaves a parallel state uses declaration order for its exits
+too (execution profile P02). Sismic still selects which states exit; Quake only
+orders them. The transition's source and its active substates exit first,
+innermost first. The remaining states then exit region by region in
+declaration order, each region's active subtree innermost first, and every
+parent after its children. For example, let regions r1 and r2 hold active
+leaves a and b, the region exits append 2 and 4 to a shared value, and the
+parallel state's exit append 5. A departure of the parallel state exits a, r1,
+b, r2 and then the parallel state, giving 245. Swapping the two declarations
+gives 425; renaming the regions changes nothing. A transition from b that
+escapes the parallel state exits b first, then a, r1, r2 and the parallel
+state. Sismic's own order exits deeper states first and regions in reverse
+declaration order, and changes after a YAML import. The ordered region names in
+the preamble give built and imported statecharts the same order.
+
+A parent departure interrupts any unfinished regions (deviation D3) and cleans
+them up in this order. Its guard is evaluated once, before any exit, and a false
+guard exits nothing. A region that has already finished is not exited again;
+reentering the parallel state activates its regions afresh. Sends from exit
+actions are queued in exit order. This ordering does not move the effect: it
+still runs after all exits and before the target entry. For an escape declared
+inside a region, that placement is a known deviation from the required order,
+in which the effect precedes the exit of the declaring region (P55). For a
+transition the machine owns, the effect's position among the exited ancestors
+is the open policy question P23. Both are left to separate work.
+
 An explicit transition to a region's own `done` makes that region ready to
 exit (execution profile P03/P04). At each automatic round, Quake applies
 all selected transitions and their initial descents before running the
@@ -2498,14 +2524,13 @@ never silently drops one. Constructs marked **Feasible, not covered** in the tab
 rejected until their mapping lands (Section 6). The constructs below are **UNFEASIBLE**:
 sismic has no faithful equivalent, so they stay rejected by design.
 
-| Construct                                                              | Why                                                                                                                                                                                         |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ongoing `do` bodies (`accept`, loops, event- or time-gated activities) | a sismic action is a run-to-completion Python snippet; nothing can suspend it and resume on a later event. Finite terminating bodies fuse into `on entry` (4.3)                             |
-| parallel regions exiting in declaration order                          | sismic's interpreter exits the regions of an orthogonal state in reverse of their entry order (`Xr2, Xr1, Xp`); the order is fixed inside sismic. Rosetta plans declaration-order exits too |
-| a C-only textual representation of a calc def                          | quake executes Python; the error names the cause (only `C` representations found)                                                                                                           |
-| a standalone `via` send with no connection                             | delivered nowhere; warned at build, never an error (rosetta also voids it)                                                                                                                  |
-| an `accept E via p` signal arriving on another port                    | discarded: the accepter's guard rejects the foreign port (3.2); the event is not an error                                                                                                   |
-| exact `accept when` change events (an inter-step pulse)                | sismic offers no hook on context change; the condition is sampled once per macro step (3.6), so a faithful event is impossible                                                              |
+| Construct                                                              | Why                                                                                                                                                             |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ongoing `do` bodies (`accept`, loops, event- or time-gated activities) | a sismic action is a run-to-completion Python snippet; nothing can suspend it and resume on a later event. Finite terminating bodies fuse into `on entry` (4.3) |
+| a C-only textual representation of a calc def                          | quake executes Python; the error names the cause (only `C` representations found)                                                                               |
+| a standalone `via` send with no connection                             | delivered nowhere; warned at build, never an error (rosetta also voids it)                                                                                      |
+| an `accept E via p` signal arriving on another port                    | discarded: the accepter's guard rejects the foreign port (3.2); the event is not an error                                                                       |
+| exact `accept when` change events (an inter-step pulse)                | sismic offers no hook on context change; the condition is sampled once per macro step (3.6), so a faithful event is impossible                                  |
 
 Quake also rejects these names, as rosetta rejects its own reserved names:
 
