@@ -5,10 +5,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 from sismic.clock import SimulatedClock
-from sismic.exceptions import CodeEvaluationError
+from sismic.exceptions import CodeEvaluationError, NonDeterminismError
 from sismic.interpreter import Interpreter as StockInterpreter
 from sismic.io import import_from_yaml
-from sismic.model import Event, Statechart
+from sismic.model import Event, Statechart, Transition
+from sysmlc.sysml.foreign_artifact.base import ForeignArtifact
 from sysmlc.sysml.loading import load_model
 
 from sysmlc_quake import (
@@ -393,6 +394,117 @@ def test_first_eligible_region_accepts_each_arrival(
         runtime.queue("Go").execute()
         for region in regions:
             assert f"p::{region}::received" in runtime.configuration
+
+
+@pytest.mark.parametrize("roundtrip", [False, True], ids=["built", "yaml"])
+@pytest.mark.parametrize(
+    ("first_target", "second_target", "first_enabled", "expected", "reads"),
+    [
+        ("q", "r", True, ["M", "q"], [1]),
+        ("q", "p.alpha.b2", True, ["M", "q"], [1]),
+        (
+            "p.zeta.a2",
+            "r",
+            True,
+            ["M", "p", "p::alpha", "p::zeta", "p::alpha::b", "p::zeta::a2"],
+            [1],
+        ),
+        ("p.zeta.a2", "r", False, ["M", "r"], [1, 2]),
+    ],
+)
+def test_regional_offer_stops_at_the_first_accepting_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    roundtrip: bool,
+    first_target: str,
+    second_target: str,
+    first_enabled: bool,
+    expected: list[str],
+    reads: list[int],
+) -> None:
+    model = _load_inline_model(
+        tmp_path,
+        f"""package Escape {{
+            private import ScalarValues::*;
+            calc def observe {{ in tag : Integer; return : Integer; }}
+            item def Go;
+            state def M {{
+                entry; then p;
+                state p parallel {{
+                    state zeta {{ entry; then a; state a; state a2; }}
+                    state alpha {{ entry; then b; state b; state b2; }}
+                }}
+                state q; state r;
+                transition first p.zeta.a accept Go
+                    if observe(1) == {int(first_enabled)} then {first_target};
+                transition first p.alpha.b accept Go
+                    if observe(2) == 2 then {second_target};
+            }}
+        }}""",
+    )
+    support = tmp_path / "regional_guards.py"
+    support.write_text(
+        "def observe(tag: int) -> int:\n    print(tag)\n    return tag\n"
+    )
+    monkeypatch.syspath_prepend(tmp_path)
+    chart = build_statechart(
+        model, "Escape::M", external=[ForeignArtifact(support, "python")]
+    )
+    if roundtrip:
+        chart = import_from_yaml(text=to_yaml(chart))
+    runtime = Interpreter(chart)
+    runtime.execute()
+    runtime.queue("Go").execute()
+    assert runtime.configuration == expected
+    assert capsys.readouterr().out.splitlines() == [str(tag) for tag in reads]
+
+
+def test_regional_selection_preserves_same_source_ambiguity(
+    model: syside.Model,
+) -> None:
+    chart = build_statechart(model, "Delivery::SharedEventRegions")
+    original = next(t for t in chart.transitions if t.source == "p::left::a")
+    chart.add_transition(
+        Transition(
+            original.source,
+            "p::left::d",
+            event=original.event,
+            priority=original.priority,
+        )
+    )
+    runtime = Interpreter(import_from_yaml(text=to_yaml(chart)))
+    runtime.execute()
+    with pytest.raises(NonDeterminismError):
+        runtime.queue("Ext").execute()
+
+
+def test_tied_alternative_reserves_its_source_before_regional_selection(
+    tmp_path: Path,
+) -> None:
+    model = _load_inline_model(
+        tmp_path,
+        """package Tie {
+            item def Go; item def Alternate;
+            state def M {
+                entry; then p;
+                state p parallel {
+                    state firstRegion { entry; then a; state a; state a2; }
+                    state secondRegion { entry; then b; state b; }
+                }
+                state q; state r;
+                transition first p.firstRegion.a accept Alternate then p.firstRegion.a2;
+                transition first p.firstRegion.a accept Go then q;
+                transition first p.secondRegion.b accept Go then r;
+            }
+        }""",
+    )
+    runtime = Interpreter(build_statechart(model, "Tie::M"))
+    runtime.execute()
+    runtime.queue_at(1, 0, "Go", "Alternate")
+    runtime.clock.time = 1
+    runtime.execute()
+    assert runtime.configuration == ["M", "r"]
 
 
 def test_next_event_time_skips_stale_head_and_keeps_later_arrival(

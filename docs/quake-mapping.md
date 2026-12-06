@@ -485,8 +485,17 @@ the delivery, Quake chooses the first eligible region in declaration order
 (execution profile P06). For example, if both `left` and `right` can accept
 `Go`, declaring `right` first lets it advance while `left` stays active. A
 failed guard leaves the offer available to a sibling. An enclosing state's
-transition can accept when all eligible descendants decline. Each subsequent
-delivery and each receiving machine makes its own choice.
+transition can accept when all eligible descendants decline. For a single
+offer the interpreter stops evaluating signal guards once a source accepts,
+including when its transition exits the parallel state. Quake checks for
+ambiguity among the enabled transitions at the selected source. Each
+subsequent delivery and each receiving machine makes its own choice.
+
+When distinct occurrences at the same logical tag compete at a common source,
+Quake first evaluates candidates for the tied occurrences to resolve declaration
+priority and diagnose unordered payloads. In that case it can evaluate a guard
+in a region that ultimately stays active. Only the winning transition executes
+its effect.
 
 A transition that leaves a parallel state uses declaration order for its exits
 too (execution profile P02). Sismic still selects which states exit; Quake only

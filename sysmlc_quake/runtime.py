@@ -736,10 +736,30 @@ class Interpreter(SismicInterpreter):
             # Declining an irrelevant input cannot change any activation.
             # Avoid rescanning an entire tied batch for every such input.
             return self._delivery_steps(head, [])
-        head_transitions = super()._select_transitions(
-            head.event,
-            self._eligible_states(head) if slot is None else sources_for_head,
-        )
+        group = self._tied_offers(tag) if len(sources_for_head) > 1 else None
+        if group is not None and not any(
+            arrival is not head
+            and not sources_for_head.isdisjoint(self._matching_sources(arrival))
+            for arrival in group
+        ):
+            # Postorder visits each region in declaration order and offers a
+            # shared ancestor the arrival only after its descendants decline.
+            head_transitions: list[Transition] = []
+            for source in sorted(
+                sources_for_head, key=lambda s: self._exit_positions[s][1]
+            ):
+                head_transitions = super()._select_transitions(
+                    head.event, {source}
+                )
+                if head_transitions:
+                    break
+        else:
+            head_transitions = super()._select_transitions(
+                head.event,
+                self._eligible_states(head)
+                if slot is None
+                else sources_for_head,
+            )
         if not head_transitions:
             # Decline this disabled arrival in insertion order. Cross-source
             # ties are not reordered to retry it after another event's effect.
@@ -750,14 +770,8 @@ class Interpreter(SismicInterpreter):
             head.dispatch_tag = slot.dispatch_tag
             if slot.shared_sources.isdisjoint(sources_for_head):
                 return self._delivery_steps(head, head_transitions)
-        self._freeze_arrivals(tag)
-        group: list[_Arrival] = []
-        held = {pending.arrival.order for pending in self._holds}
-        for arrival in self._arrivals:
-            if arrival.tag != tag:
-                break
-            if arrival.order not in held and not self._stale(arrival):
-                group.append(arrival)
+        if group is None:
+            group = self._tied_offers(tag)
         for arrival in group:
             if arrival.dispatch_tag is None:
                 arrival.dispatch_tag = max(self._cursor, tag)
@@ -811,6 +825,18 @@ class Interpreter(SismicInterpreter):
                 break
         return self._delivery_steps(chosen, transitions)
 
+    def _tied_offers(self, tag: Tag) -> list[_Arrival]:
+        """Return live, unheld offers sharing this selection boundary."""
+        self._freeze_arrivals(tag)
+        group: list[_Arrival] = []
+        held = {pending.arrival.order for pending in self._holds}
+        for arrival in self._arrivals:
+            if arrival.tag != tag:
+                break
+            if arrival.order not in held and not self._stale(arrival):
+                group.append(arrival)
+        return group
+
     def _create_steps(
         self, event: Event | None, transitions: Iterable[Transition]
     ) -> list[MicroStep]:
@@ -844,17 +870,14 @@ class Interpreter(SismicInterpreter):
         self._entry_tag = (self._phase_tag[0], self._phase_tag[1] + 1)
         if not transitions:
             return [MicroStep(event=chosen.event)]
-        transitions = self._sort_transitions(transitions)
         if len(transitions) > 1:
-            # Sismic has checked that these sources are in separate regions.
-            # One arrival belongs to one receiver. Its first eligible region
-            # in declaration order accepts it.
-            transitions = [
-                min(
-                    transitions, key=lambda t: self._exit_positions[t.source][1]
-                )
-            ]
-        return self._create_steps(chosen.event, transitions)
+            source = min(
+                transitions, key=lambda t: self._exit_positions[t.source][1]
+            ).source
+            transitions = [t for t in transitions if t.source == source]
+        return self._create_steps(
+            chosen.event, self._sort_transitions(transitions)
+        )
 
     def _apply_step(self, step: MicroStep) -> MicroStep:
         if step.transition is not None:
