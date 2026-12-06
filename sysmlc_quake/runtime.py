@@ -26,13 +26,46 @@ from sysmlc_quake.runtime_metadata import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
 
     from sismic.clock import Clock
     from sismic.model import MacroStep
     from sismic.model.elements import StateMixin
 
 Tag = tuple[float, int]
+
+
+def _exit_positions(
+    chart: Statechart, region_children: Mapping[str, Sequence[str]]
+) -> dict[str, tuple[int, int]]:
+    """Number states in post-order, with regions in declaration order.
+
+    Sorting an exit set by these numbers exits each region's active subtree,
+    innermost first, before the next declared region, and a parent after
+    its children. A compound state has at most one active child, so its
+    sibling order is immaterial.
+
+    Args:
+        chart: The executing statechart.
+        region_children: Direct region names in source order for each
+            parallel state.
+
+    Returns:
+        For each state, the first number in its subtree and its own number.
+    """
+    positions: dict[str, tuple[int, int]] = {}
+
+    def visit(name: str) -> None:
+        first = len(positions)
+        regions = region_children.get(name)
+        children = regions if regions is not None else chart.children_for(name)
+        for child in children:
+            visit(child)
+        positions[name] = (first, len(positions))
+
+    if chart.root is not None:
+        visit(chart.root)
+    return positions
 
 
 @dataclass
@@ -131,6 +164,7 @@ class Interpreter(SismicInterpreter):
         """
         self._runtime_metadata = read_runtime_metadata(statechart)
         regions = self._runtime_metadata["region_children"]
+        self._exit_positions = _exit_positions(statechart, regions)
         self._region_finals = {
             child: region
             for siblings in regions.values()
@@ -776,6 +810,28 @@ class Interpreter(SismicInterpreter):
                 chosen, transitions = arrival, winning
                 break
         return self._delivery_steps(chosen, transitions)
+
+    def _create_steps(
+        self, event: Event | None, transitions: Iterable[Transition]
+    ) -> list[MicroStep]:
+        """Order each selected exit set by source, then by region.
+
+        Sismic still selects which states exit. The transition source and
+        its active descendants exit first, innermost first. The remaining
+        states then exit each region's active subtree in declaration order,
+        each parent after its children.
+        """
+        steps = super()._create_steps(event, transitions)
+        positions = self._exit_positions
+        for step in steps:
+            first, last = positions[step.transition.source]
+            step.exited_states.sort(
+                key=lambda name: (
+                    not first <= positions[name][1] <= last,
+                    positions[name][1],
+                )
+            )
+        return steps
 
     def _delivery_steps(
         self, chosen: _Arrival, transitions: list[Transition]
