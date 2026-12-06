@@ -465,3 +465,85 @@ def test_two_successive_parent_inputs_during_selected_chain(
     ):
         runtime.execute_once()
     assert marks(capsys) == []
+
+
+@pytest.mark.parametrize("yaml", [False, True])
+@pytest.mark.parametrize("quit_pending", [False, True])
+@pytest.mark.parametrize("earlier", ["Mix", "Kill"])
+def test_other_pending_parent_preserves_child_tie(
+    yaml: bool,
+    quit_pending: bool,
+    earlier: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine("Missed", yaml=yaml)
+    runtime.queue_at(1, 0, "X", earlier).queue_at(1, 1, "Halt", "C")
+    if quit_pending:
+        runtime.queue_at(1, 2, "Quit")
+    runtime.clock.time = 1
+    events = [s.event.name for s in runtime.execute() if s.event]
+    assert events == ["X", earlier, "C", "Halt"] + (
+        ["Quit"] if quit_pending else []
+    )
+    expected = ([30] if earlier == "Kill" else []) + [52]
+    assert marks(capsys) == expected + ([72] if quit_pending else [])
+
+
+@pytest.mark.parametrize("mixed_at", [None, 1, 2])
+def test_busy_overlap_precedes_competitor_bypass(
+    mixed_at: int | None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runtime = machine("Asym")
+    runtime.queue_at(1, 0, "X")
+    for pos in (1, 2):
+        runtime.queue_at(1, pos, *(["Mix"] if mixed_at == pos else []), "Kill")
+    runtime.clock.time = 1
+    with pytest.raises(
+        ValueError, match="Overlapping retained occurrences for p"
+    ):
+        runtime.execute()
+    assert marks(capsys) == []
+
+
+@pytest.mark.parametrize("reenter", [False, True])
+def test_finished_claim_does_not_collide_with_later_activation_or_input(
+    reenter: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runtime = machine("Asym")
+    activation = runtime.activation_tag("p")
+    runtime.queue_at(1, 0, "Kill", *(["Reset"] if reenter else []))
+    runtime.queue_at(2, 0, "X").queue_at(2, 1, "Mix", "Kill")
+    runtime.clock.time = 2
+    runtime.execute()
+    assert (runtime.activation_tag("p") != activation) == reenter
+    assert marks(capsys) == ([] if reenter else [30]) + [1, 40, 30]
+
+
+def test_busy_rescan_preserves_original_bypass(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine("Persist")
+    runtime.queue_at(1, 0, "Mix", "X", "Kill", "C", "Halt")
+    runtime.clock.time = 1
+    events = [s.event.name for s in runtime.execute() if s.event]
+    assert events == ["Mix", "X", "Kill", "C", "Halt"]
+    assert marks(capsys) == [1, 40, 30, 52]
+
+
+def test_new_parent_after_cap_does_not_readmit_an_earlier_parent(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine("Missed")
+    runtime.queue_at(1, 0, "Mix", "Halt")
+    runtime.clock.time = 1
+    runtime.execute(max_steps=1)
+    assert runtime.logical_tag == (1, 0)
+    # Halt had no child offer at its admission boundary. The fresh Quit
+    # sees both Halt and C while Halt retains its ordinary queue position.
+    runtime.queue_at(1, 0, "Quit", "C")
+    assert [s.event.name for s in runtime.execute() if s.event] == [
+        "Halt",
+        "C",
+        "Quit",
+    ]
+    assert marks(capsys) == [50, 72]

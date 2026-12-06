@@ -191,4 +191,99 @@ package Settlement {
         state stopped;
         transition first p accept Stop if record(30) == 99 then stopped;
     }
+    item def X; item def C; item def Halt; item def Quit; item def Mix;
+    item def Kill; item def Reset;
+
+    state def Asym {
+        attribute log : Integer := 0;
+        entry; then p;
+        state p parallel {
+            state r1 {
+                entry; then w; state w; state c1; state c2; state c3; state c4;
+                transition first w accept X then c1;
+                transition first c1 then c2;
+                transition first c2 then c3;
+                transition first c3 then c4;
+            }
+            state r2 {
+                entry; then z; state z; state zd;
+                transition first z accept Mix if record(1) == 2 then zd;
+            }
+        }
+        state stopped; state other;
+        transition first p.r2.z accept Reset then p;
+        transition first p accept Kill if record(log + 30) == 99 then stopped;
+        transition first p accept Mix if record(log + 40) == 99 then other;
+    }
+
+    // A bypassed Kill must stay ordinary when a later scan of its tag no
+    // longer sees the consumed Mix competitor.
+    state def Persist {
+        attribute log : Integer := 0;
+        attribute flag : Boolean := false;
+        entry; then g;
+        state g parallel {
+            state left {
+                entry; then p;
+                state p parallel {
+                    state r1 {
+                        entry; then w; state w; state d;
+                        transition first w accept C do assign log := log * 10 + 2 then d;
+                    }
+                    state r2 {
+                        entry; then z; state z; state zd;
+                        transition first z accept Mix if record(1) == 2 then zd;
+                    }
+                }
+                state halted; state other;
+                transition first p accept Mix if record(log + 40) == 99 then other;
+                transition first p accept Kill if record(log + 30) == 99 then halted;
+            }
+            state right {
+                entry; then q;
+                state q {
+                    entry; then u; state u; state u1; state u2;
+                    transition first u accept when flag then u1;
+                    transition first u1 then u2;
+                }
+                state qdone;
+                transition first q accept Halt if record(log + 50) == 99 then qdone;
+            }
+            state setter {
+                entry; then s; state s; state s2;
+                transition first s accept X do assign flag := true then s2;
+            }
+        }
+    }
+
+    // A later busy slot at g can keep an unrelated tie at q unadmitted.
+    state def Missed {
+        attribute log : Integer := 0;
+        entry; then g;
+        state g parallel {
+            state left {
+                entry; then p;
+                state p {
+                    entry; then w; state w; state c1; state c2; state c3; state c4;
+                    transition first w accept X then c1;
+                    transition first c1 then c2;
+                    transition first c2 then c3;
+                    transition first c3 then c4;
+                }
+                state pdone;
+                transition first p accept Kill if record(log + 30) == 99 then pdone;
+            }
+            state right {
+                entry; then q;
+                state q {
+                    entry; then v; state v; state vd;
+                    transition first v accept C do assign log := log * 10 + 2 then vd;
+                }
+                state qdone;
+                transition first q accept Halt if record(log + 50) == 99 then qdone;
+            }
+        }
+        state gdone;
+        transition first g accept Quit if record(log + 70) == 99 then gdone;
+    }
 }

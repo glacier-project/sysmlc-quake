@@ -81,7 +81,8 @@ their ordering has no supported contract. Trace order among declined tied
 occurrences is not a modeled ordering guarantee.
 Parent-only signal retention below gives descendant offers precedence in a
 contended subtree. Other cross-source ties generally follow insertion order,
-including when internal timers are armed. Specify distinct arrival positions when that order matters.
+including when internal timers are armed. Specify distinct arrival positions
+when that order matters.
 Declining a false-guard head in insertion order can also change the result of
 unsupported cross-source ties: a later effect may enable a guard at another
 still-active source, but the already declined occurrence is not retried.
@@ -517,7 +518,9 @@ Rosetta can instead diagnose later-child overtaking.
 A live same-tag timer or shared signal that also matches the parent competes
 through ordinary same-source arbitration. Quake determines eligibility from
 the arrival's original activations before evaluating guards. Two parent-only
-occurrences requiring one slot still collide in the presence of a competitor.
+occurrences requiring one slot still collide when the competitor is tied to
+either occurrence. A pending slot at another source leaves a parent-only tie
+eligible for its own settlement.
 
 Local settlement makes a retained parent eligible for dispatch. Quake first
 checks automatic transitions across the full active configuration, including

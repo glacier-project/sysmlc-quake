@@ -44,7 +44,8 @@ class _Arrival:
     event: Event
     eligible: dict[str, int] | None = None
     dispatch_tag: Tag | None = None
-    bypass_hold: bool = False
+    tie_classified: bool = False
+    claimed_source: str | None = None
 
 
 @dataclass
@@ -141,6 +142,7 @@ class Interpreter(SismicInterpreter):
         self._ready_regions: dict[str, dict[str, str]] = {}
         self._checkpoint_input: Tag | None = None
         self._arrivals: list[_Arrival] = []
+        # Every arrival before this bound has its eligibility snapshot.
         self._next_snapshot: Tag | None = None
         self._sources: dict[str, set[str]] = {}
         self._parent_signals: set[str] = set()
@@ -153,7 +155,8 @@ class Interpreter(SismicInterpreter):
                     self._parent_signals.add(transition.event)
         self._parent_inputs: list[_Arrival] = []
         self._checked_parent_tag: Tag = (-1, 0)
-        self._admitted_tag: Tag | None = None
+        self._classified_head_tag: Tag | None = None
+        self._claimants: dict[str, _Arrival] = {}
         self._holds: list[_ParentHold] = []
         self._order = 0
         self._cursor: Tag = (clock.time if clock is not None else 0, 0)
@@ -285,7 +288,9 @@ class Interpreter(SismicInterpreter):
             event.name in self._parent_signals
             and TICK_METADATA_KEY not in event.data
         ):
-            if self._holds and tag <= self._checked_parent_tag:
+            if tag == self._classified_head_tag:
+                self._classified_head_tag = None
+            if self._claimants and tag <= self._checked_parent_tag:
                 # A caller resumed a paused position with another claimant.
                 self._checked_parent_tag = (-1, 0)
             insort_right(
@@ -404,27 +409,35 @@ class Interpreter(SismicInterpreter):
                 parents.append((parent, arrival))
             else:
                 competitors.update(sources)
-        slots: dict[str, _ParentHold] = {}
+        claims: dict[str, _Arrival] = {}
         for parent, arrival in parents:
             offers = by_ancestor.get(parent, {})
-            if not offers and parent not in busy:
+            if arrival.claimed_source is not None or (
+                parent not in busy and (arrival.tie_classified or not offers)
+            ):
                 continue
-            if parent in slots:
+            existing = self._claimants.get(parent)
+            if parent in claims or (
+                existing is not None and self._parent_source(existing) == parent
+            ):
                 raise ValueError(
                     f"Overlapping retained occurrences for {parent}"
                 )
-            slots[parent] = _ParentHold(parent, arrival, offers, shared)
-        for parent, slot in slots.items():
-            if parent in competitors:
-                # A deferred scan must not turn a mixed history into a hold
-                # after ordinary arbitration consumes its competitor.
-                slot.arrival.bypass_hold = True
-            elif not slot.arrival.bypass_hold and not any(
-                existing.arrival is slot.arrival for existing in self._holds
-            ):
-                self._holds.append(slot)
-                self._checked_parent_tag = min(self._checked_parent_tag, tag)
-        self._admitted_tag = tag
+            claims[parent] = arrival
+        for _, arrival in parents:
+            arrival.tie_classified = True
+        for parent, arrival in claims.items():
+            # A competitor changes arbitration, not the capacity of an
+            # activation. The original claimant stays registered until consumed.
+            self._claimants[parent] = arrival
+            arrival.claimed_source = parent
+            self._checked_parent_tag = min(self._checked_parent_tag, tag)
+            if parent not in competitors:
+                self._holds.append(
+                    _ParentHold(
+                        parent, arrival, by_ancestor.get(parent, {}), shared
+                    )
+                )
 
     def _admit_during_automatic(self, transitions: list[Transition]) -> None:
         # Only a due parent input under actual selected work needs a slot.
@@ -436,27 +449,25 @@ class Interpreter(SismicInterpreter):
             for transition in transitions
             for parent in self.statechart.ancestors_for(transition.source)
         }
-        registered = {s.arrival.order for s in self._holds}
         for pending in self._parent_inputs:
             if pending.tag > self._cursor:
                 break
-            if pending.order in registered or pending.bypass_hold:
+            if pending.claimed_source is not None:
                 continue
             if self._parent_source(pending) in busy:
                 self._admit_parents(pending.tag, busy)
                 self._check_overlap()
-                registered.update(s.arrival.order for s in self._holds)
 
     def _admit_tie(self, head: _Arrival) -> _Arrival:
         if (
-            not self._holds
-            and self._parent_inputs
+            self._parent_inputs
             and self._parent_inputs[0].tag == head.tag
-            and head.tag != self._admitted_tag
+            and head.tag != self._classified_head_tag
             and len(self._arrivals) > 1
             and self._arrivals[1].tag == head.tag
         ):
             self._admit_parents(head.tag, set())
+            self._classified_head_tag = head.tag
             if self._holds:
                 offer = self._offer()
                 assert offer is not None
@@ -488,6 +499,9 @@ class Interpreter(SismicInterpreter):
             and TICK_METADATA_KEY not in arrival.event.data
         ):
             self._parent_inputs.remove(arrival)
+            parent = arrival.claimed_source
+            if parent is not None and self._claimants.get(parent) is arrival:
+                del self._claimants[parent]
         for slot in self._holds:
             slot.offers.pop(arrival.order, None)
 
@@ -503,17 +517,16 @@ class Interpreter(SismicInterpreter):
             self._parent_inputs, self._cursor, lo=start, key=lambda a: a.tag
         )
         if start != end:
-            owners = {
-                slot.parent: slot.arrival
-                for slot in self._holds
-                if self._parent_source(slot.arrival) is not None
-            }
             for other in self._parent_inputs[start:end]:
                 parent = self._parent_source(other)
+                owner = (
+                    self._claimants.get(parent) if parent is not None else None
+                )
                 if (
-                    parent in owners
-                    and owners[parent] is not other
-                    and other.tag >= owners[parent].tag
+                    owner is not None
+                    and owner is not other
+                    and other.tag >= owner.tag
+                    and self._parent_source(owner) == parent
                 ):
                     raise ValueError(
                         f"Overlapping retained occurrences for {parent}"
@@ -653,12 +666,12 @@ class Interpreter(SismicInterpreter):
             self._phase_tag = self._entry_tag = self._cursor
             return super()._compute_steps()
 
-        if self._holds:
+        if self._claimants:
             self._freeze_arrivals(self._cursor)
             self._check_overlap()
         automatic = super()._select_transitions(None, self._configuration)
         if automatic:
-            if not self._holds:
+            if not self._claimants:
                 self._freeze_arrivals(self._cursor)
             self._admit_during_automatic(automatic)
             self._phase_tag = self._cursor
