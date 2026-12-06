@@ -715,6 +715,16 @@ class Interpreter(SismicInterpreter):
         if head is None or head.tag[0] > self.time:
             return []
         head = self._admit_tie(head)
+        group = None
+        if (
+            head.event.name in self._parent_signals
+            and TICK_METADATA_KEY in head.event.data
+            and len(self._arrivals) > 1
+            and self._arrivals[1].tag == head.tag
+        ):
+            group = self._tied_offers(head.tag)
+            self._order_deadline(group, head.event.data[TICK_METADATA_KEY][0])
+            head = group[0]
         slot = next(
             (h for h in self._holds if h.arrival is head), None
         ) or next((h for h in self._holds if head.order in h.offers), None)
@@ -736,11 +746,18 @@ class Interpreter(SismicInterpreter):
             # Declining an irrelevant input cannot change any activation.
             # Avoid rescanning an entire tied batch for every such input.
             return self._delivery_steps(head, [])
-        group = self._tied_offers(tag) if len(sources_for_head) > 1 else None
-        if group is not None and not any(
-            arrival is not head
-            and not sources_for_head.isdisjoint(self._matching_sources(arrival))
-            for arrival in group
+        if group is None and len(sources_for_head) > 1:
+            group = self._tied_offers(tag)
+        if (
+            len(sources_for_head) > 1
+            and group is not None
+            and not any(
+                arrival is not head
+                and not sources_for_head.isdisjoint(
+                    self._matching_sources(arrival)
+                )
+                for arrival in group
+            )
         ):
             # Postorder visits each region in declaration order and offers a
             # shared ancestor the arrival only after its descendants decline.
@@ -824,6 +841,57 @@ class Interpreter(SismicInterpreter):
                 chosen, transitions = arrival, winning
                 break
         return self._delivery_steps(chosen, transitions)
+
+    def _order_deadline(self, group: list[_Arrival], parent: str) -> None:
+        """Let an already-due arrival at a child's natural final run first."""
+        others = group[1:]
+        sources = [self._matching_sources(arrival) for arrival in others]
+        if any(
+            parent in matches and TICK_METADATA_KEY not in arrival.event.data
+            for arrival, matches in zip(others, sources, strict=True)
+        ):
+            # A signal competing with the watchdog retains ordinary
+            # same-source declaration priority. Other watchdogs can wait
+            # together and arbitrate normally if completion declines.
+            return
+        finals = {
+            child
+            for child in self.statechart.children_for(parent)
+            if isinstance(state := self.statechart.state_for(child), FinalState)
+            and state.on_entry
+        }
+        if not finals:
+            return
+        for index, matches in enumerate(sources):
+            if not matches or any(
+                parent not in self.statechart.ancestors_for(source)
+                for source in matches
+            ):
+                continue
+            # The normal selector compares all tied offers at a common
+            # source. Promoting one could promote a different, nonfinal
+            # transition through that comparison.
+            if any(
+                i != index and not matches.isdisjoint(other)
+                for i, other in enumerate(sources)
+            ):
+                continue
+            arrival = others[index]
+            # A paused parent hold only waits for its original child offers.
+            # A later offer at that same tag cannot join its admitted batch.
+            if any(
+                arrival.order not in slot.offers
+                and any(
+                    slot.parent in self.statechart.ancestors_for(source)
+                    for source in matches
+                )
+                for slot in self._holds
+            ):
+                continue
+            possible = self.statechart.transitions_with(arrival.event.name)
+            if all(t.target in finals for t in possible if t.source in matches):
+                group.insert(0, group.pop(index + 1))
+                return
 
     def _tied_offers(self, tag: Tag) -> list[_Arrival]:
         """Return live, unheld offers sharing this selection boundary."""

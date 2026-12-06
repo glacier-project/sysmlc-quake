@@ -1455,6 +1455,24 @@ statechart:
     - {name: done, type: final}
 ```
 
+When a composite watchdog and a child occurrence are due at the same
+logical time **and microstep**, the child may finish first. For example, if
+both timers expire at 1 ms, `q.a → q.done` runs before `q → timed`. The
+enabled normal completion `q → joined` then leaves `q` and invalidates its
+watchdog. If the completion guard is false, the watchdog can still fire.
+
+This ordering uses the active sources and the generated final state that
+sets the watched composite's completion flag. Every matching child branch
+for the occurrence must directly target that final. An intermediate state
+may run actions or choose an escape on entry, so it retains ordinary input
+ordering. The interpreter evaluates guards during normal selection. Multiple watchdogs at the
+same source wait for the direct completion together. If the completion guard
+declines, the first enabled watchdog in declaration order wins. A competing
+signal at the watchdog source keeps its ordinary priority. When an enclosing
+parent signal is retained, an already admitted child can finish before the
+watchdog. A later child offer cannot join that retained batch. A hold in an
+independent region can settle separately.
+
 And `accept after ... if <guard>`: the `if`
 guard is conjoined after the counter check, and a deadline that arrives while
 the guard is false is consumed, which is exactly the SysML behavior:
