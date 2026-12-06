@@ -203,7 +203,7 @@ def test_full_configuration_cycle_preserves_pending_parent(
     runtime = machine("Independent")
     if extra_parent:
         runtime.queue_at(1, 0, "Other")
-    runtime.queue_at(1, 0, "Go").queue_at(1, delay, "Stop")
+    runtime.queue_at(1, 0, "Go", "Kick").queue_at(1, delay, "Stop")
     for cap in (2, 4):
         trace, reason = run_to_quiescence(
             {"m": runtime}, runtime.clock, max_steps=cap, until=1

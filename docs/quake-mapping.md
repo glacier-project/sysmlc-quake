@@ -479,6 +479,24 @@ This profile choice orders initialization where effects are observable.
 SysML permits concurrent regional progress, and independent state notifications
 can interleave across targets.
 
+One signal transfer to a machine can be accepted at most once in its shared
+dispatch scope (P56, KerML 9.2.11.1). When multiple active regions can accept
+the delivery, Quake chooses the first eligible region in declaration order
+(execution profile P06). For example, if both `left` and `right` can accept
+`Go`, declaring `right` first lets it advance while `left` stays active. A
+failed guard leaves the offer available to a sibling. An enclosing state's
+transition can accept when all eligible descendants decline. For a single
+offer the interpreter stops evaluating signal guards once a source accepts,
+including when its transition exits the parallel state. Quake checks for
+ambiguity among the enabled transitions at the selected source. Each
+subsequent delivery and each receiving machine makes its own choice.
+
+When distinct occurrences at the same logical tag compete at a common source,
+Quake first evaluates candidates for the tied occurrences to resolve declaration
+priority and diagnose unordered payloads. In that case it can evaluate a guard
+in a region that ultimately stays active. Only the winning transition executes
+its effect.
+
 A transition that leaves a parallel state uses declaration order for its exits
 too (execution profile P02). Sismic still selects which states exit; Quake only
 orders them. The transition's source and its active substates exit first,
@@ -505,8 +523,7 @@ and the source's active substates exit, and before the other exits (Section
 An explicit transition to a region's own `done` makes that region ready to
 exit (execution profile P03/P04). At each automatic round, Quake applies
 all selected transitions and their initial descents before running the
-ready siblings' exit actions in declaration order. A broadcast selected
-in multiple regions has the same checkpoint. If a later-declared region
+ready siblings' exit actions in declaration order. If a later-declared region
 finishes one automatic transition earlier, it exits in that earlier round,
 even at the same clock reading. Its siblings continue running.
 

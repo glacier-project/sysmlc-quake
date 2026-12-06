@@ -69,7 +69,7 @@ package Settlement {
             }
             state peer {
                 entry; then w; state w; state spinning; state againState;
-                transition first w accept Go then spinning;
+                transition first w accept Kick then spinning;
                 transition first spinning then againState;
                 transition first againState then spinning;
             }
@@ -113,16 +113,17 @@ package Settlement {
 
     state def UnrelatedChain {
         attribute log : Integer := 0;
+        attribute started : Boolean := false;
         entry; then g;
         state g parallel {
             state area {
                 entry; then w; state w; state a1; state a2;
-                transition first w accept Go then a1;
+                transition first w accept Go do assign started := true then a1;
                 transition first a1 do assign log := log * 10 + 1 then a2;
             }
             state peer {
                 entry; then w; state w; state s1; state s2; state s3;
-                transition first w accept Go then s1;
+                transition first w accept when started then s1;
                 transition first s1 do assign log := log * 10 + 5 then s2;
                 transition first s2 do assign log := log * 10 + 6 then s3;
             }
