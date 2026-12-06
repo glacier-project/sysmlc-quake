@@ -20,6 +20,7 @@ from sysmlc_quake.coordinator import StopReason, run_to_quiescence
 from sysmlc_quake.events import payload_event
 from sysmlc_quake.runtime_metadata import runtime_preamble
 from sysmlc_quake.serialize import to_yaml
+from tests import _load_inline_model
 
 if TYPE_CHECKING:
     import syside
@@ -173,12 +174,12 @@ def test_nested_activation_boundary(
     interpreter, clock = start(model, machine, "yaml")
     interpreter.queue_at(1, step, "Go")
     run_to_quiescence({"m": interpreter}, clock)
-    suffix = "::c" if step else "::b"
-    expected_count = 2 if machine == "Parallel" else 1
-    assert (
-        sum(state.endswith(suffix) for state in interpreter.configuration)
-        == expected_count
-    )
+    leaf = "c" if step else "b"
+    if machine == "Parallel":
+        assert f"p::left::{leaf}" in interpreter.configuration
+        assert "p::right::b" in interpreter.configuration
+    else:
+        assert f"p::{leaf}" in interpreter.configuration
 
 
 def test_unordered_payload_collision_is_explicit(model: syside.Model) -> None:
@@ -330,7 +331,7 @@ def test_parent_and_initial_child_sends_keep_execution_order(
 
 
 @pytest.mark.parametrize("path", ["artifact", "yaml"])
-def test_broadcast_regions_send_at_their_own_delivery_step(
+def test_only_accepting_region_sends_at_its_delivery_step(
     model: syside.Model, path: str
 ) -> None:
     interpreter, clock = start(model, "SharedEventRegions", path)
@@ -338,9 +339,60 @@ def test_broadcast_regions_send_at_their_own_delivery_step(
     interpreter.queue_at(1, 1, "Stop")
     run_to_quiescence({"m": interpreter}, clock)
     assert "p::left::c" in interpreter.configuration
-    assert "p::right::c" in interpreter.configuration
+    assert "p::right::a" in interpreter.configuration
     assert interpreter.activation_tag("p::left::c") == (1, 2)
-    assert interpreter.activation_tag("p::right::c") == (1, 2)
+
+
+@pytest.mark.parametrize("roundtrip", [False, True], ids=["built", "yaml"])
+@pytest.mark.parametrize(
+    ("regions", "disabled", "accepted"),
+    [
+        (("left", "right"), (), "left"),
+        (("right", "left"), (), "right"),
+        (("left", "right"), ("left",), "right"),
+        (("left", "right"), ("left", "right"), "parent"),
+    ],
+)
+def test_first_eligible_region_accepts_each_arrival(
+    tmp_path: Path,
+    regions: tuple[str, str],
+    disabled: tuple[str, ...],
+    accepted: str,
+    roundtrip: bool,
+) -> None:
+    declarations = "".join(
+        f"""state {region} {{
+            entry; then waiting; state waiting; state received;
+            transition first waiting accept Go
+                {"if false" if region in disabled else ""} then received;
+        }}"""
+        for region in regions
+    )
+    model = _load_inline_model(
+        tmp_path,
+        f"""package Delivery {{ item def Go;
+            state def M {{
+                entry; then p; state p parallel {{ {declarations} }}
+                state finished; transition first p accept Go then finished;
+            }}
+        }}""",
+    )
+    chart = build_statechart(model, "Delivery::M")
+    if roundtrip:
+        chart = import_from_yaml(text=to_yaml(chart))
+    runtime = Interpreter(chart)
+    runtime.execute()
+    runtime.queue("Go").execute()
+    if accepted == "parent":
+        assert runtime.configuration == ["M", "finished"]
+        return
+    for region in regions:
+        leaf = "received" if region == accepted else "waiting"
+        assert f"p::{region}::{leaf}" in runtime.configuration
+    if not disabled:
+        runtime.queue("Go").execute()
+        for region in regions:
+            assert f"p::{region}::received" in runtime.configuration
 
 
 def test_next_event_time_skips_stale_head_and_keeps_later_arrival(

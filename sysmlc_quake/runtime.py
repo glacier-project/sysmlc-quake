@@ -844,9 +844,17 @@ class Interpreter(SismicInterpreter):
         self._entry_tag = (self._phase_tag[0], self._phase_tag[1] + 1)
         if not transitions:
             return [MicroStep(event=chosen.event)]
-        return self._create_steps(
-            chosen.event, self._sort_transitions(transitions)
-        )
+        transitions = self._sort_transitions(transitions)
+        if len(transitions) > 1:
+            # Sismic has checked that these sources are in separate regions.
+            # One arrival belongs to one receiver. Its first eligible region
+            # in declaration order accepts it.
+            transitions = [
+                min(
+                    transitions, key=lambda t: self._exit_positions[t.source][1]
+                )
+            ]
+        return self._create_steps(chosen.event, transitions)
 
     def _apply_step(self, step: MicroStep) -> MicroStep:
         if step.transition is not None:

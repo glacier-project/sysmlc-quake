@@ -176,14 +176,14 @@ def test_tied_sibling_inputs_finalize_in_declaration_order(
 @pytest.mark.parametrize(
     ("inputs", "advance", "guard", "marks", "stopped"),
     [
-        (("B", "A"), False, 32, [8, 10, 1, 12], False),
-        (("B", "Stop", "A"), False, 99, [8, 10, 1, 12, 42], False),
-        (("B", "Stop", "A"), False, 42, [8, 10, 1, 12, 42], True),
-        (("B", "A"), True, 32, [8, 2, 52, 10, 21], False),
+        (("B", "Observe", "A"), False, 32, [8, 10, 1, 12], False),
+        (("B", "Observe", "Stop", "A"), False, 99, [8, 10, 1, 12, 42], False),
+        (("B", "Observe", "Stop", "A"), False, 42, [8, 10, 1, 12, 42], True),
+        (("B", "Observe", "A"), True, 32, [8, 2, 52, 10, 21], False),
         # firstRegion declares Escape, so the effect (2 + 50) finishes before
         # that region exits (52 * 10 + 1). The finished secondRegion exits
         # first.
-        (("B", "Escape"), False, 32, [8, 30, 2, 52, 521], True),
+        (("B", "Observe", "Escape"), False, 32, [8, 30, 2, 52, 521], True),
     ],
 )
 @pytest.mark.parametrize("roundtrip", [False, True], ids=["built", "yaml"])
@@ -203,7 +203,7 @@ def test_tied_input_guard_and_exit_effects(
         f"""package Boundary {{
             private import ScalarValues::*;
             calc def record {{ in value : Integer; return : Integer; }}
-            item def A; item def B; item def Stop; item def Escape;
+            item def A; item def B; item def Observe; item def Stop; item def Escape;
             state def M {{
                 attribute sequence : Integer := 0;
                 attribute enabled : Boolean := false;
@@ -223,7 +223,7 @@ def test_tied_input_guard_and_exit_effects(
                     }}
                     state observer {{
                         entry; then wait; state wait; state deciding; state endState;
-                        transition first wait accept B then deciding;
+                        transition first wait accept Observe then deciding;
                         transition first deciding if record(8) == {8 if advance else 9}
                             do assign sequence := record(sequence + 50) - 50 then endState;
                     }}
@@ -266,7 +266,7 @@ def test_cancelled_tied_timer_closes_the_checkpoint(
         tmp_path,
         """package Cancelled {
             private import ScalarValues::*; private import SI::*;
-            item def B; item def Observe; item def Stop; item def Notice;
+            item def B; item def Cancel; item def Observe; item def Stop; item def Notice;
             state def M {
                 attribute sequence : Integer := 0;
                 attribute seen : Integer := -1;
@@ -283,7 +283,7 @@ def test_cancelled_tied_timer_closes_the_checkpoint(
                     }
                     state secondRegion {
                         entry; then w; state w; state y;
-                        transition first w accept B then y;
+                        transition first w accept Cancel then y;
                         transition first w accept after 1 [s] then y;
                     }
                     state observer {
@@ -302,9 +302,9 @@ def test_cancelled_tied_timer_closes_the_checkpoint(
         }""",
     )
     runtime = Interpreter(build_statechart(model, "Cancelled::M"))
-    # B comes before the equal-tag timer armed by initialization. Its
-    # broadcast both completes the first region and cancels that timer.
-    runtime.queue_at(1, 0, "B")
+    # Both offers precede the equal-tag timer armed by initialization.
+    # B completes the first region and Cancel retires the second's timer.
+    runtime.queue_at(1, 0, "B", "Cancel")
     if recipient != "none":
         runtime.queue_at(1, 1, "Observe" if recipient == "sibling" else "Stop")
     runtime.execute()

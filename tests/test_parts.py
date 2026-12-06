@@ -644,6 +644,46 @@ def test_accepter_via_port_selects_the_receiving_port(tmp_path: Path) -> None:
     assert "wrong" not in configuration
 
 
+def test_fanout_to_parallel_receivers_accepts_once_per_receiver(
+    tmp_path: Path,
+) -> None:
+    model = _load_inline_model(
+        tmp_path,
+        """package Fanout {
+            item def Go;
+            state def Sender {
+                port output;
+                entry; then ready; state ready;
+                transition first ready do send new Go() via output then done;
+            }
+            state def Receiver parallel {
+                port input;
+                state left {
+                    entry; then a; state a; state b;
+                    transition first a accept Go via input then b;
+                }
+                state right {
+                    entry; then a; state a; state b;
+                    transition first a accept Go via input then b;
+                }
+            }
+            part def Source { port output; exhibit state : Sender; }
+            part def Sink { port input; exhibit state : Receiver; }
+            part sys {
+                part tx : Source; part rx1 : Sink; part rx2 : Sink;
+                interface tx.output to rx1.input;
+                interface tx.output to rx2.input;
+            }
+        }""",
+    )
+    coordinator = PartSystemCoordinator(build_part_system(model, "Fanout::sys"))
+    coordinator.run()
+    for receiver in ("rx1", "rx2"):
+        states = coordinator.interpreters[receiver].configuration
+        assert "left::b" in states
+        assert "right::a" in states
+
+
 TWICE_MODEL = """
 package PartTwice {
     item def Go;
