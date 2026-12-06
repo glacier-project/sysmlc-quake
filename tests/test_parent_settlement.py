@@ -550,3 +550,97 @@ def test_new_parent_after_cap_does_not_readmit_an_earlier_parent(
         fresh,
     ]
     assert marks(capsys) == [50, read]
+
+
+@pytest.mark.parametrize("yaml", [False, True])
+@pytest.mark.parametrize(
+    ("model", "offers", "selected", "reads"),
+    [
+        ("OneTickMissed", ("C",), ["C"], [72]),
+        ("TickMissed", ("Halt", "C"), ["C", "Halt"], [52, 72]),
+    ],
+)
+def test_retired_front_timers_during_parent_hold(
+    model: str,
+    offers: tuple[str, ...],
+    selected: list[str],
+    reads: list[int],
+    yaml: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine(model, yaml=yaml, initialize=False)
+    # Entry arms the timers after X and E have been queued at the same tag.
+    runtime.queue_at(1, 0, "X", "E").queue_at(1, 1, *offers).queue_at(
+        1, 2, "Quit"
+    )
+    runtime.execute()
+    runtime.clock.time = 1
+    assert [s.event.name for s in runtime.execute() if s.event] == [
+        "X",
+        "E",
+        *selected,
+        "Quit",
+    ]
+    assert marks(capsys) == reads
+
+
+def test_new_child_offer_and_claimant_after_cap(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine("Missed")
+    runtime.queue_at(1, 0, "Mix", "Halt", "C")
+    runtime.clock.time = 1
+    assert [s.event.name for s in runtime.execute(max_steps=1) if s.event] == [
+        "Mix"
+    ]
+    assert runtime.logical_tag == (1, 0)
+    runtime.queue_at(1, 0, "Halt", "C")
+    with pytest.raises(
+        ValueError, match="Overlapping retained occurrences for g::right::q"
+    ):
+        runtime.execute()
+    assert marks(capsys) == []
+
+
+def test_fresh_claim_during_reentry_chain(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine("Regen")
+    initial = runtime.activation_tag("p")
+    runtime.queue_at(1, 0, "Kill", "Reset").queue_at(1, 2, "Kill")
+    runtime.clock.time = 1
+    assert [s.event.name for s in runtime.execute() if s.event] == [
+        "Reset",
+        "Kill",
+        "Kill",
+    ]
+    assert runtime.activation_tag("p") != initial
+    assert marks(capsys) == [30]
+
+
+def test_declined_claim_releases_capacity_at_same_source(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine("Asym")
+    runtime.queue_at(1, 0, "X", "Kill").queue_at(2, 0, "Mix", "Kill")
+    runtime.clock.time = 2
+    assert [s.event.name for s in runtime.execute() if s.event] == [
+        "X",
+        "Kill",
+        "Mix",
+        "Kill",
+    ]
+    assert marks(capsys) == [30, 1, 40, 30]
+
+
+def test_mixed_competitor_preserves_capacity_during_independent_work(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = machine("Indep")
+    runtime.queue_at(1, 0, "X", "Mix", "Kill").queue_at(1, 1, "Kill")
+    runtime.clock.time = 1
+    with pytest.raises(
+        ValueError, match="Overlapping retained occurrences for g::left::p"
+    ):
+        runtime.execute()
+    assert marks(capsys) == []

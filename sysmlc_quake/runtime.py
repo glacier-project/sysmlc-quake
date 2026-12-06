@@ -476,6 +476,7 @@ class Interpreter(SismicInterpreter):
 
     def _offer(self) -> _Arrival | None:
         if self._holds:
+            self.next_event_time()
             blocked = set()
             for slot in self._holds:
                 while slot.offers:

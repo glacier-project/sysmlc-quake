@@ -286,4 +286,120 @@ package Settlement {
         state gdone;
         transition first g accept Quit if record(log + 70) == 99 then gdone;
     }
+    item def E;
+
+    state def TickMissed {
+        attribute log : Integer := 0;
+        entry; then g;
+        state g parallel {
+            state left {
+                entry; then p;
+                state p {
+                    entry; then w; state w; state c1; state c2; state c3; state c4;
+                    transition first w accept X then c1;
+                    transition first c1 then c2;
+                    transition first c2 then c3;
+                    transition first c3 then c4;
+                }
+            }
+            state right {
+                entry; then q;
+                state q {
+                    entry; then v; state v; state vd;
+                    transition first v accept C do assign log := log * 10 + 2 then vd;
+                }
+                state qdone;
+                transition first q accept Halt if record(log + 50) == 99 then qdone;
+            }
+            state clock {
+                entry; then t0; state t0; state t1; state t2; state gone;
+                transition first t0 accept E then gone;
+                transition first t0 accept after 1 [s] then t1;
+                transition first t0 accept after 1 [s] then t2;
+            }
+        }
+        state gdone;
+        transition first g accept Quit if record(log + 70) == 99 then gdone;
+    }
+
+    // The same with a single timer: one stale tick at the queue front.
+    state def OneTickMissed {
+        attribute log : Integer := 0;
+        entry; then g;
+        state g parallel {
+            state left {
+                entry; then p;
+                state p {
+                    entry; then w; state w; state c1; state c2; state c3; state c4;
+                    transition first w accept X then c1;
+                    transition first c1 then c2;
+                    transition first c2 then c3;
+                    transition first c3 then c4;
+                }
+            }
+            state right {
+                entry; then q;
+                state q {
+                    entry; then v; state v; state vd;
+                    transition first v accept C do assign log := log * 10 + 2 then vd;
+                }
+                state qdone;
+                transition first q accept Halt if record(log + 50) == 99 then qdone;
+            }
+            state clock {
+                entry; then t0; state t0; state t1; state gone;
+                transition first t0 accept E then gone;
+                transition first t0 accept after 1 [s] then t1;
+            }
+        }
+        state gdone;
+        transition first g accept Quit if record(log + 70) == 99 then gdone;
+    }
+
+    // Reentry invalidates a pending claimant while its activation restarts
+    // a finite chain; a fresh Kill on the new activation is not a duplicate.
+    state def Regen {
+        attribute log : Integer := 0;
+        entry; then p;
+        state p {
+            entry; then s0; state s0; state s1; state s2; state w;
+            transition first s0 then s1;
+            transition first s1 then s2;
+            transition first s2 then w;
+            transition first w accept Reset then p;
+        }
+        state stopped;
+        transition first p accept Kill if record(log + 30) == 99 then stopped;
+    }
+
+    // Independent chain delays an ordinary claimant whose child offer is a
+    // mixed signal (competitor at p); a later Kill is a second occurrence.
+    state def Indep {
+        attribute log : Integer := 0;
+        entry; then g;
+        state g parallel {
+            state left {
+                entry; then p;
+                state p parallel {
+                    state r1 {
+                        entry; then w; state w; state d;
+                        transition first w accept C do assign log := log * 10 + 2 then d;
+                    }
+                    state r2 {
+                        entry; then z; state z; state zd;
+                        transition first z accept Mix if record(1) == 2 then zd;
+                    }
+                }
+                state halted; state other;
+                transition first p accept Kill if record(log + 30) == 99 then halted;
+                transition first p accept Mix if record(log + 40) == 99 then other;
+            }
+            state right {
+                entry; then a; state a; state b1; state b2; state b3;
+                transition first a accept X then b1;
+                transition first b1 then b2;
+                transition first b2 then b3;
+            }
+        }
+    }
 }
