@@ -21,6 +21,7 @@ from sismic.model import (
 from sysmlc_quake.codegen import TICK_METADATA_KEY
 from sysmlc_quake.parallel_entry import ordered_initial_step
 from sysmlc_quake.runtime_metadata import (
+    COMPLETIONS,
     RUNTIME_CONTEXT_KEY,
     read_runtime_metadata,
 )
@@ -173,6 +174,7 @@ class Interpreter(SismicInterpreter):
             if isinstance(statechart.state_for(child), FinalState)
         }
         self._completed_parents: set[str] = set()
+        self._completion_offers: set[str] = set()
         self._ready_regions: dict[str, dict[str, str]] = {}
         self._checkpoint_input: Tag | None = None
         self._arrivals: list[_Arrival] = []
@@ -209,6 +211,7 @@ class Interpreter(SismicInterpreter):
             initial_context={
                 **(initial_context or {}),
                 RUNTIME_CONTEXT_KEY: True,
+                COMPLETIONS: self._completion_offers,
             },
             clock=clock,
             ignore_contract=ignore_contract,
@@ -358,6 +361,7 @@ class Interpreter(SismicInterpreter):
         self._append(event, tag)
 
     def _activate(self, state: str) -> None:
+        self._completion_offers.discard(state)
         self._generations[state] = self._generations.get(state, 0) + 1
         self._activation_tags[state] = self._entry_tag
 
@@ -704,6 +708,9 @@ class Interpreter(SismicInterpreter):
             self._freeze_arrivals(self._cursor)
             self._check_overlap()
         automatic = super()._select_transitions(None, self._configuration)
+        # Sismic has considered the enabled alternatives in declaration
+        # priority order. A declined completion is spent in this round.
+        self._completion_offers.clear()
         if automatic:
             if not self._claimants:
                 self._freeze_arrivals(self._cursor)
@@ -963,6 +970,7 @@ class Interpreter(SismicInterpreter):
             siblings = self._runtime_metadata["region_children"][step.parent]
             if self._configuration.isdisjoint(siblings):
                 self._completed_parents.add(step.parent)
+                self._completion_offers.add(step.parent)
         if step.entered_states:
             self._cursor = max(self._cursor, self._entry_tag)
         return result

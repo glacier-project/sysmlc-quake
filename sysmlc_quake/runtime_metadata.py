@@ -12,23 +12,30 @@ if TYPE_CHECKING:
 
     from sismic.model import Statechart
 
+COMPLETIONS = "_sysmlc_quake_completions"
 RUNTIME_CONTEXT_KEY = "_sysmlc_quake_runtime"
 _PREFIX = "# sysmlc-quake-runtime: "
 
 
 def runtime_preamble(
-    *, region_children: Mapping[str, Sequence[str]] | None = None
+    *,
+    region_children: Mapping[str, Sequence[str]] | None = None,
+    completion_offers: bool = False,
 ) -> str:
     """Return portable metadata and a guard requiring the Quake executor.
 
     Args:
         region_children: Children in declaration order, keyed by parallel
             parent name.
+        completion_offers: Whether the chart uses the executor's completion set.
 
     Returns:
         Python preamble text preserved by Sismic YAML serialization.
     """
-    metadata = {"version": 1, "region_children": dict(region_children or {})}
+    metadata = {
+        "version": 2 if completion_offers else 1,
+        "region_children": dict(region_children or {}),
+    }
     return "\n".join(
         (
             _PREFIX + json.dumps(metadata, sort_keys=True),
@@ -59,7 +66,7 @@ def read_runtime_metadata(statechart: Statechart) -> dict[str, Any]:
     if len(records) != 1:
         raise ValueError("Expected one Quake runtime metadata record")
     data = json.loads(records[0])
-    if not isinstance(data, dict) or data.get("version") != 1:
+    if not isinstance(data, dict) or data.get("version") not in (1, 2):
         raise ValueError("Unsupported Quake runtime metadata version")
     children = data.get("region_children")
     if not isinstance(children, dict) or any(

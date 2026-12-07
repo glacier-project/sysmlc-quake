@@ -401,10 +401,10 @@ arbitrarily deep, and each state's name is its **full path from the def**, joine
 with `::`.
 
 State paths retain their SysML spelling, including unrestricted names such as
-`'S1.1'`. Generated Python counters, timer events, and trigger/completion flags
+`'S1.1'`. Generated Python counters, timer events, and change-trigger flags
 use separate identifiers: punctuation becomes underscores, and collisions gain
-numeric suffixes. Runtime state configurations and timer source metadata retain
-the original state paths.
+numeric suffixes. Runtime state configurations, completion offers and timer
+source metadata retain the original state paths.
 
 ```sysml
 state def MachineNested {
@@ -694,20 +694,16 @@ What reaching that final state means depends on where the scope sits:
   has completed. This is exactly SysML's rule: a transition to `done` marks
   the source as the final state of the containing state's performance without
   terminating the machine, and an un-triggered transition out of a state may
-  fire only once that state has completed. An eventless transition sourced at
-  `running` gets its own generated **completion flag** (`_c_running`): false
-  on entry, set true by `running::done`'s `on entry`, and conjoined into the
-  outer transition's guard, so it waits for the actual completion rather than
-  any incidental firing order, correct even when reaching `running::done` is
-  itself delayed behind a future event.
-- **In a parallel state**: each region is its own scope, so each reaches its
-  **own** `<region>::done` first. An eventless transition sourced at the
-  parallel state itself uses the same completion-flag mechanism, one flag per
-  region, all conjoined: it fires only once **every** region has reached its
-  own `done`, a **join**. A region declared with no `then done` of its own
-  makes the join permanently unreachable rather than exempting that region:
-  per SysML's AND-state semantics, a region with no path to completion means
-  the whole parallel state can never complete either.
+  fire only once that state has completed. On entry to
+  `running::done`, Quake offers completion for `running`. The interpreter
+  tries its outgoing alternatives in declaration order and consumes the offer
+  even if every guard declines. The source can still accept a signal or its
+  watchdog timeout.
+- **In a parallel state**: each region reaches its own
+  `<region>::done`. Quake finalizes each naturally finished region.
+  After the last region's exit action, the parallel source offers
+  its outgoing completion alternatives. The guards see the effects of all
+  regional exits. A region with no path to `done` makes the join unreachable.
 
 A composite or parallel source with no `then done` anywhere inside it can
 **never complete**, so completion never fires on its entry (the rosetta rule):
@@ -720,12 +716,10 @@ The same rule applies in `sm12-do-action`: `MachineCompositeDo`'s `working` has 
 `then done`, so `finished` is unreachable on quake and rosetta alike (the shared
 model is not edited).
 
-> ⚠️ **Remaining alignment gap:** after completion, Quake continues to
-> evaluate a composite's outgoing eventless guards on subsequent steps.
-> A guard false at completion can therefore fire after a later attribute
-> change. Rosetta evaluates its completion alternatives on the child's
-> completion notification. This existing Quake behavior is preserved here;
-> the entry-only choice in Section 3.3 applies to leaf states.
+An independent write after a declined completion leaves the source in place.
+For example, if `q` reaches `done` while `ready` is false, a sibling setting
+`ready` later cannot take `transition first q if ready then joined;`.
+After reentry, the next completion of `q` offers the transition again.
 
 ```sysml
 state def MachineParallelJoin {
@@ -753,17 +747,11 @@ state def MachineParallelJoin {
 ```yaml
 statechart:
   name: MachineParallelJoin
-  preamble: |
-    _c_working__a = False
-    _c_working__b = False
   root state:
     initial: working
     name: MachineParallelJoin
     states:
     - name: working
-      on entry: |
-        _c_working__a = False
-        _c_working__b = False
       parallel states:
       - initial: working::a::a1
         name: working::a
@@ -771,22 +759,23 @@ statechart:
         - name: working::a::a1
           transitions:
           - {event: EventA, target: working::a::done}
-        - {name: working::a::done, on entry: _c_working__a = True, type: final}
+        - {name: working::a::done, on entry: _sysmlc_quake_completions.add('working::a'), type: final}
       - initial: working::b::b1
         name: working::b
         states:
         - name: working::b::b1
           transitions:
           - {event: EventB, target: working::b::done}
-        - {name: working::b::done, on entry: _c_working__b = True, type: final}
+        - {name: working::b::done, on entry: _sysmlc_quake_completions.add('working::b'), type: final}
       transitions:
-      - {guard: _c_working__a and _c_working__b, target: finished}
+      - {guard: "'working' in _sysmlc_quake_completions", target: finished}
     - {name: finished}
 ```
 
-The join's guard, `_c_working__a and _c_working__b`, is why region `b`
-finishing alone cannot release `working`: the transition simply is not
-enabled until both flags are true, regardless of macro-step ordering.
+The runtime offers `working` after both regions finish their exit actions.
+The outgoing transition participates in the next eventless selection. Charts
+that use completion offers carry runtime metadata version 2. Rebuild an older
+YAML chart to apply this rule to its generated guards.
 
 ______________________________________________________________________
 
@@ -1275,10 +1264,10 @@ In SysML, a **guard** is an `if <expr>` clause on a transition: a boolean
 condition that must hold for it to fire. With no accepter the transition stays
 **eventless**, but becomes **conditional**: where the bare transition above fires
 the moment its source completes, a guarded one fires only once the source is
-eligible **and** the guard is true. Triggered and composite-completion guards
-map to sismic's `guard` slot. Automatic leaf guards are evaluated once after
-entry and finite `do` actions, and a generated selector records the first
-eligible alternative. The names the guard references are the machine's
+eligible **and** the guard is true. Triggered guards map to sismic's `guard` slot.
+Composite completion guards also require a fresh offer (Section 1.7). Automatic leaf
+guards are evaluated once after entry and finite `do` actions, and a generated
+selector records the first eligible alternative. The names the guard references are the machine's
 attributes, already bound in the `preamble` (Section 2.1).
 
 ```sysml
@@ -1462,11 +1451,11 @@ enabled normal completion `q → joined` then leaves `q` and invalidates its
 watchdog. If the completion guard is false, the watchdog can still fire.
 
 This ordering uses the active sources and the generated final state that
-sets the watched composite's completion flag. Every matching child branch
+records the watched state's natural completion. Every matching child branch
 for the occurrence must directly target that final. An intermediate state
 may run actions or choose an escape on entry, so it retains ordinary input
-ordering. The interpreter evaluates guards during normal selection. Multiple watchdogs at the
-same source wait for the direct completion together. If the completion guard
+ordering. The interpreter evaluates timer guards during selection. Multiple
+watchdogs at the same source wait for the direct completion together. If the completion guard
 declines, the first enabled watchdog in declaration order wins. A competing
 signal at the watchdog source keeps its ordinary priority. When an enclosing
 parent signal is retained, an already admitted child can finish before the

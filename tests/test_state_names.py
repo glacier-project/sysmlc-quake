@@ -59,7 +59,7 @@ def test_change_flags_remain_distinct_after_name_normalization(
     assert interpreter.configuration == ["Changed", "finished"]
 
 
-def test_composite_completion_flags_do_not_share_state(
+def test_composite_completions_do_not_share_state(
     model: syside.Model,
 ) -> None:
     chart = build_statechart(model, "StateNames::Completed")
@@ -69,13 +69,6 @@ def test_composite_completion_flags_do_not_share_state(
     interpreter.clock.time = 1
     interpreter.execute()
     assert "'S-1'::waiting" in interpreter.configuration
-    flags = {
-        name: value
-        for name, value in interpreter.context.items()
-        if name.startswith("_c_")
-    }
-    assert len(flags) == 2
-    assert sorted(flags.values()) == [False, True]
     interpreter.clock.time = 2
     interpreter.execute()
     assert interpreter.configuration == ["Completed", "finished"]

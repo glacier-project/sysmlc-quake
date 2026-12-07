@@ -63,7 +63,7 @@ from sysmlc_quake.codegen import (
     payload_reader_lines,
     types_module_for,
 )
-from sysmlc_quake.runtime_metadata import runtime_preamble
+from sysmlc_quake.runtime_metadata import COMPLETIONS, runtime_preamble
 
 if TYPE_CHECKING:
     from sysmlc.sysml.foreign_artifact.base import ForeignArtifact
@@ -118,13 +118,8 @@ class SismicBuilder:
     - the flat preamble, with its name-collision policy;
     - the ``do`` -> run-once ``on_entry`` fusion;
     - the ``then done`` -> ``FinalState`` synthesis;
-    - the ``_c_*`` completion-flag encoding of an eventless transition
-      leaving a composite or ``parallel`` state: a flag per completing
-      scope (the composite itself, or each region of a parallel state),
-      conjoined into the transition's guard so it fires only once every
-      scope has reached its own ``done``; a region with no ``then done``
-      of its own is conjoined as a literal ``False`` once any sibling
-      scope is gated, so the join can never fire on a subset;
+    - composite and parallel completion offered to the eventless selector
+      once, at the direct final or after the last region exits;
     - the one-shot delayed-event encoding of ``accept after`` and
       ``accept at``: a
       per-activation counter bumped ``on entry``, a ``send('_tick_...',
@@ -198,8 +193,8 @@ class SismicBuilder:
             int, _TimeTriggerPlan | _ChangeTriggerPlan
         ] = {}
         self._arming_by_source: dict[str, list[str]] = {}
-        self._completion_flag_by_scope: dict[str, str] = {}
-        self._completion_flags_by_source: dict[str, str] = {}
+        self._completion_finals: set[str] = set()
+        self._completion_guards: dict[str, str] = {}
         self._entry_choice_by_source: dict[str, str] = {}
         self._entry_guards: dict[int, str] = {}
         self._action_block = 0
@@ -314,12 +309,17 @@ class SismicBuilder:
         imports = self._preamble_import_lines()
         for symbol in sorted(self._needs.payload_constructors):
             self._reject_imported(payload_constructor(symbol))
+        if self._completion_finals:
+            self._reject_imported(COMPLETIONS)
         if self._reads_payload():
             self._reject_imported(PAYLOAD_READER)
             imports.extend(payload_reader_lines())
         if imports:
             self._preamble[0:0] = imports
-        header = runtime_preamble(region_children=region_children)
+        header = runtime_preamble(
+            region_children=region_children,
+            completion_offers=bool(self._completion_finals),
+        )
         statechart = self._assemble(
             Statechart(
                 name=self._name,
@@ -396,7 +396,7 @@ class SismicBuilder:
         Guards see the context after entry and finite do actions. A zero
         choice means no automatic transition was eligible on this entry;
         later mutations cannot activate one. Composite completion guards
-        stay gated until their required scopes finish, then remain live.
+        are offered when their required scopes finish.
         """
         leaves = {
             state.name
@@ -640,21 +640,7 @@ class SismicBuilder:
         self._declare_armed(source, flag, "False", "True")
 
     def _plan_completions(self) -> None:
-        """Plan the completion-flag machinery for eventless-out composites.
-
-        An eventless transition sourced at a composite or ``parallel``
-        state may only fire once that state reaches its own ``done``, not
-        the instant it is entered. Sismic has no built-in notion of this,
-        so each completing scope (a parallel state's regions, or the
-        composite itself) gets a flag: false on entry, true once its own
-        final state is reached, conjoined into the transition's guard.
-
-        A source with no completing scope targeted by a ``then done`` can
-        never complete, so its eventless transitions are gated on a literal
-        ``False``. Once any scope is gated, every scope is
-        required: a region with no ``then done`` of its own is conjoined
-        as a literal ``False``, so the join can never fire on a subset.
-        """
+        """Identify natural finals and gate outgoing transitions on completion."""
         eventless_sources: set[str] = set()
         completion_scopes: set[str] = set()
         for transition in self._transition_facts:
@@ -677,23 +663,16 @@ class SismicBuilder:
                 scopes = [state.name]
             else:
                 continue
-            if not any(scope in completion_scopes for scope in scopes):
-                # No region or body can ever complete: completion never
-                # fires on entry, so the transition is gated shut.
-                self._completion_flags_by_source[state.name] = "False"
-                continue
-            flags: list[str] = []
-            for scope in scopes:
-                if scope not in completion_scopes:
-                    # This scope never reaches a done of its own, so the
-                    # join it participates in can never legitimately fire.
-                    flags.append("False")
-                    continue
-                flag = self._names.assign(f"completion:{scope}", f"_c_{scope}")
-                self._declare_armed(state.name, flag, "False", "False")
-                self._completion_flag_by_scope[scope] = flag
-                flags.append(flag)
-            self._completion_flags_by_source[state.name] = " and ".join(flags)
+            # Keep each natural final visible to deadline arbitration,
+            # including a region whose sibling has no completion path.
+            self._completion_finals.update(
+                completion_scopes.intersection(scopes)
+            )
+            self._completion_guards[state.name] = (
+                f"{state.name!r} in {COMPLETIONS}"
+                if scopes and completion_scopes.issuperset(scopes)
+                else "False"
+            )
 
     def _render_value(self, value: AttributeValue) -> str | None:
         return self._codegen.render_value(value, self._register_dataclass)
@@ -917,7 +896,7 @@ class SismicBuilder:
         Conjoining the ``if`` condition with the ``event.n`` check is what
         makes a time trigger plus guard faithful: a deadline delivered
         while the condition is false is consumed, with no late firing.
-        Conjoining the completion flags is what makes an eventless
+        Checking the current completion offer makes an eventless
         transition leaving a composite or parallel state wait for that
         state to reach its own ``done`` (every region, for a parallel
         state), instead of firing as soon as the state is entered.
@@ -928,7 +907,7 @@ class SismicBuilder:
             else None
         )
         if transition.trigger is None:
-            completion_condition = self._completion_flags_by_source.get(
+            completion_condition = self._completion_guards.get(
                 transition.source
             )
             if completion_condition is not None:
@@ -966,10 +945,9 @@ class SismicBuilder:
         scope_name = scope or self._name
         final_name = "done" if scope == "" else f"{scope}::done"
         if final_name not in done_finals:
-            completion_flag = self._completion_flag_by_scope.get(scope)
             on_entry = (
-                f"{completion_flag} = True"
-                if completion_flag is not None
+                f"{COMPLETIONS}.add({scope!r})"
+                if scope in self._completion_finals
                 else None
             )
             statechart.add_state(
