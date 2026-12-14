@@ -12,7 +12,7 @@ from ruamel.yaml import YAML
 from sysmlc.cli import main
 from sysmlc_models.sm_examples import SM_EXAMPLES_DIR
 
-from sysmlc_quake.replay import main as replay
+from sysmlc_quake.cli import main as quake_run
 from tests.test_types_module import EXTERNAL_MODEL, PART_MODEL
 
 if TYPE_CHECKING:
@@ -27,7 +27,7 @@ def _run(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     script = """
 import sys
 sys.modules.update(syside=None, _syside=None, sysmlc=None)
-from sysmlc_quake.replay import main
+from sysmlc_quake.cli import main
 sys.exit(main())
 """
     return subprocess.run(
@@ -39,7 +39,7 @@ sys.exit(main())
     )
 
 
-def test_replay_part_system(
+def test_run_part_system(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     model = str(SM_EXAMPLES_DIR / "part01-two-parts")
@@ -68,7 +68,7 @@ def test_replay_part_system(
     assert "step safety cap" in limited.stderr
 
 
-def test_replay_portless_rig(tmp_path: Path) -> None:
+def test_run_portless_rig(tmp_path: Path) -> None:
     model = str(SM_EXAMPLES_DIR / "part-multi-exhibit")
     args = [model, "-e", "PartMulti::sys", "-o", str(tmp_path)]
     assert main(["quake", "build", *args]) == 0
@@ -77,7 +77,7 @@ def test_replay_portless_rig(tmp_path: Path) -> None:
     assert "rig.tb: (final)" in result.stdout
 
 
-def test_replay_generated_payload(tmp_path: Path) -> None:
+def test_run_generated_payload(tmp_path: Path) -> None:
     (tmp_path / "system.sysml").write_text(PART_MODEL)
     out = tmp_path / "out"
     assert (
@@ -100,7 +100,7 @@ def test_replay_generated_payload(tmp_path: Path) -> None:
     assert "tx: (final)" in result.stdout
 
 
-def test_replay_chart_with_external_support(tmp_path: Path) -> None:
+def test_run_chart_with_external_support(tmp_path: Path) -> None:
     (tmp_path / "machine.sysml").write_text(EXTERNAL_MODEL)
     support = tmp_path / "typed_support.py"
     support.write_text(
@@ -152,7 +152,7 @@ def test_invalid_system(
     system = {"version": 1, "name": "test", "instances": [{}], "routes": []}
     del system[field]
     YAML(typ="safe").dump({"quake_system": system}, path)
-    assert replay([str(path)]) == 1
+    assert quake_run([str(path)]) == 1
     assert message in capsys.readouterr().err
 
 
@@ -167,9 +167,9 @@ def test_reject_invalid_routes_and_duplicate_names(
     system = data["quake_system"]
     system["routes"][0]["target"] = "missing"
     yaml.dump(data, path)
-    assert replay([str(path)]) == 1
+    assert quake_run([str(path)]) == 1
     assert "unknown instance" in capsys.readouterr().err
     system["instances"][1]["name"] = system["instances"][0]["name"]
     yaml.dump(data, path)
-    assert replay([str(path)]) == 1
+    assert quake_run([str(path)]) == 1
     assert "duplicate instance" in capsys.readouterr().err

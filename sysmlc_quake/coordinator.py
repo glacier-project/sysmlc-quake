@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class ReplayRoute:
+class LoadedRoute:
     """One serialized delivery, with no target port for a rig peer."""
 
     source: str
@@ -39,15 +39,15 @@ class ReplayRoute:
 
 
 if TYPE_CHECKING:
-    _Route = PortSignalRoute | RigSignalRoute | ReplayRoute
+    _Route = PortSignalRoute | RigSignalRoute | LoadedRoute
 
 
 @dataclass(frozen=True)
-class ReplaySystem:
+class LoadedSystem:
     """Executable statecharts and routes restored without a SysML graph."""
 
     statecharts: dict[str, Statechart]
-    routes: tuple[ReplayRoute, ...]
+    routes: tuple[LoadedRoute, ...]
 
 
 @dataclass(frozen=True)
@@ -83,7 +83,7 @@ _resume_clocks: WeakKeyDictionary[Interpreter, tuple[SimulatedClock, float]] = (
 class PartSystemCoordinator:
     """Drive one interpreter per part instance on a shared logical clock."""
 
-    def __init__(self, system: QuakePartSystem | ReplaySystem) -> None:
+    def __init__(self, system: QuakePartSystem | LoadedSystem) -> None:
         """Initialize the coordinator.
 
         Args:

@@ -120,13 +120,14 @@ corpora through the CLI and reports a per-model verdict.
 ```
 sysmlc_quake/
 ├── backend.py       # QuakeBackend: the sysmlc plugin entry point
+├── cli.py           # quake-run command for generated YAML
 ├── artifacts.py     # statecharts plus generated Python companion modules
 ├── builder.py       # SismicBuilder: neutral facts -> Statechart
 ├── codegen.py       # SismicCodeGen: expressions -> Python source
 ├── parts.py         # multi-machine part systems
 ├── coordinator.py   # shared-clock interpreter orchestration
 ├── runner.py        # execution to quiescence
-└── serialize.py     # YAML and PlantUML output
+└── serialize.py     # YAML loading and writing, PlantUML output
 ```
 
 ## Development

@@ -38,7 +38,7 @@ docs = [
 ]
 
 [project.scripts]
-quake-run = "sysmlc_quake.replay:main"
+quake-run = "sysmlc_quake.cli:main"
 
 [project.entry-points."sysmlc.backends"]
 quake = "sysmlc_quake.backend:QuakeBackend"

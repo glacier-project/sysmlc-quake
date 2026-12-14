@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from sismic.model import Statechart
     from sysmlc.sysml.foreign_artifact.base import ForeignArtifact
 
-    from sysmlc_quake.coordinator import ReplaySystem
+    from sysmlc_quake.coordinator import LoadedSystem
     from sysmlc_quake.parts import QuakePartSystem
 
 
@@ -193,7 +193,7 @@ def run_part_system(
 
 
 def run_system(
-    system: QuakePartSystem | ReplaySystem,
+    system: QuakePartSystem | LoadedSystem,
     *,
     max_steps: int,
     until: float | None,
