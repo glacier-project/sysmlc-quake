@@ -7,23 +7,24 @@ from typing import TYPE_CHECKING
 
 from sismic.clock import SimulatedClock
 from sismic.exceptions import SismicError
-from sysmlc.errors import ExecutionError
 
-from sysmlc_quake.builder import build_statechart_artifact
 from sysmlc_quake.coordinator import (
     CoordinatedStep,
     PartSystemCoordinator,
     StopReason,
     run_to_quiescence,
 )
-from sysmlc_quake.parts import build_part_system
 from sysmlc_quake.runtime import Interpreter
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     import syside
+    from sismic.model import Statechart
     from sysmlc.sysml.foreign_artifact.base import ForeignArtifact
+
+    from sysmlc_quake.coordinator import ReplaySystem
+    from sysmlc_quake.parts import QuakePartSystem
 
 
 @dataclass(frozen=True)
@@ -110,8 +111,10 @@ def run_state_def(
             unevaluable guard or action, or nondeterministic transitions).
         ValueError: If ``max_steps`` is less than one.
     """
-    name = state_def_qn.split("::")[-1]
-    clock = SimulatedClock()
+    from sysmlc.errors import ExecutionError
+
+    from sysmlc_quake.builder import build_statechart_artifact
+
     artifact = build_statechart_artifact(model, state_def_qn, external=external)
     # Execution is what needs the generated types importable: install
     # before the external module loads (it may import them at top level)
@@ -121,12 +124,20 @@ def run_state_def(
     if load_external is not None:
         load_external()
     try:
-        interpreters = {name: Interpreter(artifact.statechart, clock=clock)}
-        trace, stop_reason = run_to_quiescence(
-            interpreters, clock, max_steps=max_steps, until=until
-        )
+        return run_chart(artifact.statechart, max_steps=max_steps, until=until)
     except SismicError as error:
         raise ExecutionError(str(error)) from error
+
+
+def run_chart(
+    chart: Statechart, *, max_steps: int, until: float | None
+) -> RunReport:
+    """Execute a built or restored statechart on a fresh logical clock."""
+    clock = SimulatedClock()
+    interpreters = {chart.name: Interpreter(chart, clock=clock)}
+    trace, stop_reason = run_to_quiescence(
+        interpreters, clock, max_steps=max_steps, until=until
+    )
     return _report(interpreters, clock, trace, stop_reason)
 
 
@@ -163,6 +174,10 @@ def run_part_system(
             unevaluable guard or action, or nondeterministic transitions).
         ValueError: If ``max_steps`` is less than one.
     """
+    from sysmlc.errors import ExecutionError
+
+    from sysmlc_quake.parts import build_part_system
+
     system = build_part_system(model, usage_qn, external=external)
     # Execution is what needs the generated types importable: install
     # before the external module loads (it may import them at top level)
@@ -172,10 +187,20 @@ def run_part_system(
     if load_external is not None:
         load_external()
     try:
-        coordinator = PartSystemCoordinator(system)
-        trace, stop_reason = coordinator.run(max_steps=max_steps, until=until)
+        return run_system(system, max_steps=max_steps, until=until)
     except SismicError as error:
         raise ExecutionError(str(error)) from error
+
+
+def run_system(
+    system: QuakePartSystem | ReplaySystem,
+    *,
+    max_steps: int,
+    until: float | None,
+) -> RunReport:
+    """Execute a built or restored system with its shared logical clock."""
+    coordinator = PartSystemCoordinator(system)
+    trace, stop_reason = coordinator.run(max_steps=max_steps, until=until)
     return _report(
         coordinator.interpreters, coordinator.clock, trace, stop_reason
     )

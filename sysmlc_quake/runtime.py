@@ -18,11 +18,11 @@ from sismic.model import (
     Transition,
 )
 
-from sysmlc_quake.codegen import TICK_METADATA_KEY
 from sysmlc_quake.parallel_entry import ordered_initial_step
 from sysmlc_quake.runtime_metadata import (
     COMPLETIONS,
     RUNTIME_CONTEXT_KEY,
+    TICK_METADATA_KEY,
     read_runtime_metadata,
 )
 

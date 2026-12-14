@@ -2301,9 +2301,8 @@ action: x = step(x, 0.1)
 
 On `build`, the CLI copies the supplied module beside each generated artifact
 group, once per output directory. A state-definition build therefore writes
-`Ramp.yaml` and `ramp.py` together; a part-system build places the module in
-the system directory beside its routing manifest and per-instance
-statecharts. Python textual representations materialized from `rep` bodies
+`Ramp.yaml` and `ramp.py` together; a part-system build places the module beside
+the system YAML. Python textual representations materialized from `rep` bodies
 follow the same path.
 
 If the model needs structured data, Quake also writes its generated
@@ -2419,59 +2418,52 @@ still collide when exported to a case-insensitive filesystem. The exhibits
 share the part, so no `interface` is
 needed: a `via` send reaches each other exhibit that accepts its signal once,
 independently of whether the accepter names a port or accepts without `via`.
-The routing manifest represents this peer delivery with `target_port: null`. The same state def exhibited twice, a signal
+The system YAML represents this peer delivery with `target_port: null`. The same state def exhibited twice, a signal
 sent by two exhibits into one accepter, and a signal sent both ways between two
 exhibits are rejected; an anonymous exhibit among several is rejected by the
 shared part graph.
 
-### 5.1 top-level `part` usage → one statechart per instance + routing manifest
+### 5.1 Top-level part usage and system YAML
 
-`sysmlc quake build <model-dir>` on a model whose single top-level part usage
-is `pingSystem` (select one explicitly with `-e`) emits a directory named
-after the usage: one statechart file per part instance, keyed by usage name,
-plus a `routing.json` manifest recording the instances and the validated
-signal routes.
+Building `Part01::pingSystem` with `-f yaml` writes `pingSystem.yaml`. Run the
+whole system with `quake-run pingSystem.yaml`. A standalone state definition
+still produces a standard Sismic document with the top-level key `statechart`.
 
-```text
-pingSystem/
-    plant.yaml
-    tb.yaml
-    routing.json
+A connected system uses the top-level key `quake_system`. Version 1 embeds
+each Sismic statechart in an ordered list of instances. The coordinator uses
+that order when scheduling machines at the same logical time. Routes refer
+to instance names, so two instances of one behavior remain distinct.
+The following excerpt omits the statechart bodies.
+
+```yaml
+quake_system:
+  version: 1
+  name: pingSystem
+  instances:
+    - name: plant
+      definition: Plant
+      behavior: Part01::PlantBehavior
+      statechart: {name: PlantBehavior}
+    - name: tb
+      definition: Tester
+      behavior: Part01::TesterBehavior
+      statechart: {name: TesterBehavior}
+  routes:
+    - source: plant
+      source_port: commPort
+      signal: Pong
+      target: tb
+      target_port: commPort
+    - source: tb
+      source_port: commPort
+      signal: Ping
+      target: plant
+      target_port: commPort
 ```
 
-```json
-{
-  "name": "pingSystem",
-  "instances": [
-    {
-      "name": "plant",
-      "definition": "Plant",
-      "behavior": "Part01::PlantBehavior"
-    },
-    {
-      "name": "tb",
-      "definition": "Tester",
-      "behavior": "Part01::TesterBehavior"
-    }
-  ],
-  "routes": [
-    {
-      "source": "plant",
-      "source_port": "commPort",
-      "signal": "Pong",
-      "target": "tb",
-      "target_port": "commPort"
-    },
-    {
-      "source": "tb",
-      "source_port": "commPort",
-      "signal": "Ping",
-      "target": "plant",
-      "target_port": "commPort"
-    }
-  ]
-}
-```
+The default build also writes a PlantUML diagram for each instance under
+`pingSystem/`. The diagrams are optional for execution. Rebuild legacy
+directories containing `routing.json` from SysML into a clean output directory.
 
 Each route is derived from an interface and one side's sends: a signal sent
 `via` an interface port is deliverable to the peer instance on the other end.

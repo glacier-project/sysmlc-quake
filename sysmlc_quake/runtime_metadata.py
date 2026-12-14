@@ -12,6 +12,25 @@ if TYPE_CHECKING:
 
     from sismic.model import Statechart
 
+# Context name of the injected part-system router: render_send emits
+# calls to it, the coordinator binds one per interpreter.
+ROUTER_CONTEXT_KEY = "_sysmlc_route"
+
+# Kwarg on a time trigger's reminder event carrying the (source state,
+# counter variable) pair its guard checks: the builder emits it, the
+# coordinator reads it to purge stale reminders.
+TICK_METADATA_KEY = "_sysmlc_tick"
+
+# Kwarg the part-system router stamps on every delivered event: the simple
+# name of the receiving port. An accepter with ``via <port>`` guards on it;
+# an event without the stamp (queued outside a part system) matches any port.
+VIA_DATA_KEY = "_sysmlc_via"
+
+# Sismic event-data key carrying a data-bearing signal's generated payload
+# object. Modeled fields live on that object, never beside Sismic's own
+# ``name``/``data``/``delay`` event attributes.
+PAYLOAD_DATA_KEY = "_sysmlc_payload"
+
 COMPLETIONS = "_sysmlc_quake_completions"
 RUNTIME_CONTEXT_KEY = "_sysmlc_quake_runtime"
 _PREFIX = "# sysmlc-quake-runtime: "

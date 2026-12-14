@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 from sysmlc.backends.base import OutputOptions
 from sysmlc.errors import UnsupportedConstructError
 from sysmlc.sysml.foreign_artifact.base import ForeignArtifact
@@ -830,10 +830,13 @@ def test_rig_instance_names_preserve_colliding_single_usages(
     QuakeBackend().write(
         system, OutputOptions(output_dir=output, formats=("yaml",))
     )
-    manifest = json.loads((output / "sys" / "routing.json").read_text())
+    manifest = YAML(typ="safe").load(output / "sys.yaml")["quake_system"]
     assert len(manifest["instances"]) == 3
     assert manifest["routes"][0]["source"] == names["Collision::A"]
     assert manifest["routes"][0]["target"] == names["Collision::B"]
+    charts = {
+        item["name"]: item["statechart"] for item in manifest["instances"]
+    }
     for behavior, name in names.items():
-        content = (output / "sys" / f"{name}.yaml").read_text()
+        content = str(charts[name])
         assert f"alive{behavior[-1]}" in content

@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 from sismic.io import import_from_yaml
 from sysmlc.cli import main
 from sysmlc_models.sm_examples import SM_EXAMPLES_DIR
@@ -100,7 +101,7 @@ def test_quake_build_with_reps_imports_generated_module(
     )
 
 
-def test_quake_build_part_system_writes_artifact_directory(
+def test_quake_build_part_system_writes_one_yaml(
     tmp_path: Path,
 ) -> None:
     out = tmp_path / "out"
@@ -116,15 +117,13 @@ def test_quake_build_part_system_writes_artifact_directory(
         ]
     )
     assert rc == 0
-    assert (out / "pingSystem" / "routing.json").exists()
-    assert (out / "pingSystem" / "plant.yaml").exists()
-    assert (out / "pingSystem" / "tb.yaml").exists()
+    assert list(out.iterdir()) == [out / "pingSystem.yaml"]
 
 
 def test_quake_build_part_system_with_python_imports(
     tmp_path: Path,
 ) -> None:
-    # --python for a quake part build: the per-instance YAML imports the
+    # --python for a quake part build: the embedded chart imports the
     # external function.
     part_ext = SM_EXAMPLES_DIR / "part-external"
     py = tmp_path / "ext.py"
@@ -145,10 +144,10 @@ def test_quake_build_part_system_with_python_imports(
     )
 
     assert rc == 0
-    assert (out / "counterSystem" / "routing.json").exists()
-    yaml_path = out / "counterSystem" / "c.yaml"
-    sc = import_from_yaml(filepath=str(yaml_path))
-    assert "from ext import bump" in sc.preamble.splitlines()
+    assert (out / "ext.py").read_text() == py.read_text()
+    system = YAML(typ="safe").load(out / "counterSystem.yaml")["quake_system"]
+    charts = {i["name"]: i["statechart"] for i in system["instances"]}
+    assert "from ext import bump" in charts["c"]["preamble"].splitlines()
 
 
 def test_quake_run_part_system(

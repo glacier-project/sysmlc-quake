@@ -11,20 +11,43 @@ from weakref import WeakKeyDictionary
 from sismic.clock import SimulatedClock
 from sismic.model import Event
 
-from sysmlc_quake.codegen import (
+from sysmlc_quake.runtime import Interpreter
+from sysmlc_quake.runtime_metadata import (
     ROUTER_CONTEXT_KEY,
     VIA_DATA_KEY,
 )
-from sysmlc_quake.runtime import Interpreter
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
     from typing import Any
 
-    from sismic.model import MacroStep
+    from sismic.model import MacroStep, Statechart
     from sysmlc.semantics.parts.routing import PortSignalRoute
 
     from sysmlc_quake.parts import QuakePartSystem, RigSignalRoute
+
+
+@dataclass(frozen=True)
+class ReplayRoute:
+    """One serialized delivery, with no target port for a rig peer."""
+
+    source: str
+    source_port: str
+    signal: str
+    target: str
+    target_port: str | None
+
+
+if TYPE_CHECKING:
+    _Route = PortSignalRoute | RigSignalRoute | ReplayRoute
+
+
+@dataclass(frozen=True)
+class ReplaySystem:
+    """Executable statecharts and routes restored without a SysML graph."""
+
+    statecharts: dict[str, Statechart]
+    routes: tuple[ReplayRoute, ...]
 
 
 @dataclass(frozen=True)
@@ -60,7 +83,7 @@ _resume_clocks: WeakKeyDictionary[Interpreter, tuple[SimulatedClock, float]] = (
 class PartSystemCoordinator:
     """Drive one interpreter per part instance on a shared logical clock."""
 
-    def __init__(self, system: QuakePartSystem) -> None:
+    def __init__(self, system: QuakePartSystem | ReplaySystem) -> None:
         """Initialize the coordinator.
 
         Args:
@@ -244,16 +267,14 @@ def run_to_quiescence(
 
 
 def _route_map(
-    routes: tuple[PortSignalRoute | RigSignalRoute, ...],
-) -> dict[tuple[str, str, str], tuple[PortSignalRoute | RigSignalRoute, ...]]:
+    routes: tuple[_Route, ...],
+) -> dict[tuple[str, str, str], tuple[_Route, ...]]:
     """Group routes by their ``(source, source_port, signal)`` key.
 
     The router looks up a send's targets by that key, so pre-indexing turns
     each delivery into a dict lookup instead of a scan over all routes.
     """
-    grouped: dict[
-        tuple[str, str, str], list[PortSignalRoute | RigSignalRoute]
-    ] = defaultdict(list)
+    grouped: dict[tuple[str, str, str], list[_Route]] = defaultdict(list)
     for route in routes:
         grouped[(route.source, route.source_port, route.signal)].append(route)
     return {key: tuple(value) for key, value in grouped.items()}

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-from dataclasses import asdict
 from typing import TYPE_CHECKING, ClassVar, override
 
 from sismic.model import Statechart
@@ -12,7 +10,7 @@ from sysmlc_quake import runner
 from sysmlc_quake.artifacts import QuakeStatechartArtifact
 from sysmlc_quake.builder import build_statechart_artifact
 from sysmlc_quake.parts import QuakePartSystem, build_part_system
-from sysmlc_quake.serialize import to_plantuml, to_yaml
+from sysmlc_quake.serialize import system_to_yaml, to_plantuml, to_yaml
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -34,7 +32,7 @@ class QuakeBackend(Backend):
                 "Generate Sismic statecharts from SysML state definitions."
             ),
             formats=(
-                ("yaml", "YAML-serialized Sismic statechart"),
+                ("yaml", "YAML statechart or connected Quake system"),
                 ("plantuml", "PlantUML statechart diagram"),
             ),
             foreign_artifact_languages=("python",),
@@ -122,7 +120,9 @@ class QuakeBackend(Backend):
 
     @override
     def serialize(self, artifact: object, fmt: str) -> str:
-        """Serialize the Sismic statechart to the requested format."""
+        """Serialize a chart or a complete system to the requested format."""
+        if isinstance(artifact, QuakePartSystem) and fmt == "yaml":
+            return system_to_yaml(artifact)
         statechart = _as_statechart(artifact)
         if statechart is None:
             raise SerializationError("expected a sismic Statechart artifact")
@@ -136,54 +136,38 @@ class QuakeBackend(Backend):
     def write(self, artifact: object, options: OutputOptions) -> list[Path]:
         """Write a quake artifact to disk.
 
-        Single statecharts are written as one flat file per requested format.
-        Part systems are written as ``<basename>/routing.json`` plus one
-        statechart file per part instance and requested format.
+        Each executable has one YAML file. For a system, diagrams are
+        written separately for each instance under the system basename.
         """
         if isinstance(artifact, QuakePartSystem):
-            return self._write_part_system(artifact, options)
-        statechart = _as_statechart(artifact)
-        if statechart is None:
-            raise SerializationError(
-                "expected a quake statechart or part-system artifact"
-            )
-        formats = options.formats or tuple(self.formats())
-        basename = options.basename or statechart.name
+            basename = options.basename or artifact.name
+        else:
+            statechart = _as_statechart(artifact)
+            if statechart is None:
+                raise SerializationError(
+                    "expected a quake statechart or part-system artifact"
+                )
+            basename = options.basename or statechart.name
         options.output_dir.mkdir(parents=True, exist_ok=True)
         written: list[Path] = []
-        for fmt in formats:
+        for fmt in options.formats or tuple(self.formats()):
+            if fmt == "plantuml" and isinstance(artifact, QuakePartSystem):
+                diagrams = options.output_dir / basename
+                diagrams.mkdir(parents=True, exist_ok=True)
+                for name, chart in artifact.statecharts.items():
+                    path = diagrams / f"{name}.puml"
+                    path.write_text(to_plantuml(chart))
+                    written.append(path)
+                continue
             text = self.serialize(artifact, fmt)
             path = options.output_dir / f"{basename}.{self._EXTENSIONS[fmt]}"
             path.write_text(text)
             written.append(path)
         if (
-            isinstance(artifact, QuakeStatechartArtifact)
+            isinstance(artifact, (QuakeStatechartArtifact, QuakePartSystem))
             and artifact.types_module is not None
         ):
             written.append(artifact.types_module.write(options.output_dir))
-        return written
-
-    def _write_part_system(
-        self, artifact: QuakePartSystem, options: OutputOptions
-    ) -> list[Path]:
-        """Write one statechart file per instance plus a routing manifest."""
-        formats = options.formats or tuple(self.formats())
-        basename = options.basename or artifact.name
-        system_dir = options.output_dir / basename
-        system_dir.mkdir(parents=True, exist_ok=True)
-        manifest = system_dir / "routing.json"
-        manifest.write_text(
-            json.dumps(_part_system_manifest(artifact), indent=2) + "\n"
-        )
-        written = [manifest]
-        if artifact.types_module is not None:
-            written.append(artifact.types_module.write(system_dir))
-        for instance in artifact.instances:
-            statechart = artifact.statecharts[instance.name]
-            for fmt in formats:
-                path = system_dir / f"{instance.name}.{self._EXTENSIONS[fmt]}"
-                path.write_text(self.serialize(statechart, fmt))
-                written.append(path)
         return written
 
     @override
@@ -204,22 +188,6 @@ class QuakeBackend(Backend):
             f"statechart {statechart.name!r}: "
             f"{states} states, {transitions} transitions"
         )
-
-
-def _part_system_manifest(artifact: QuakePartSystem) -> dict[str, object]:
-    """Return the JSON-serializable routing manifest."""
-    return {
-        "name": artifact.name,
-        "instances": [
-            {
-                "name": instance.name,
-                "definition": instance.definition,
-                "behavior": instance.behavior,
-            }
-            for instance in artifact.instances
-        ],
-        "routes": [asdict(route) for route in artifact.routes],
-    }
 
 
 def _as_statechart(artifact: object) -> Statechart | None:

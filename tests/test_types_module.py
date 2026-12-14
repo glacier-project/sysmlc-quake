@@ -142,7 +142,8 @@ package TypedPart {
         port inPort;
         entry; then waiting;
         state waiting;
-        transition first waiting accept Data via inPort then done;
+        transition first waiting accept packet : Data via inPort
+            if packet.value == 2.0 then done;
     }
 
     part def Sender { port outPort; exhibit state : SenderBehavior; }
@@ -376,7 +377,7 @@ def test_part_system_shares_one_generated_types_module(
             basename="system",
         ),
     )
-    assert "system/TypedPart_system_types.py" in {
+    assert "TypedPart_system_types.py" in {
         path.relative_to(tmp_path / "out").as_posix() for path in written
     }
     # A write-only part-system build has no process-global side effect.
