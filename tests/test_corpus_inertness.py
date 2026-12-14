@@ -24,6 +24,7 @@ def _targets() -> list[tuple[str, str, str]]:
             list(directory.glob("*.py"))
             or run_all_quake._python_arguments(directory)
             or "sm15-rep" in name
+            or name == "showcase/furuta-pendulum/nondeterministic"
         ):
             # External-calc and textual-rep models need foreign artifacts
             # resolved by the CLI; the CLI sweep (examples/run_all_quake.py)

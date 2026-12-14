@@ -84,13 +84,6 @@ EXPECTED_FAILURES: dict[str, ExpectedFailure] = {
         stages=("run",),
         reason="the assertion belowLimit fails after x changes from 7 to 8",
     ),
-    "showcase/furuta-pendulum/nondeterministic::furutaSystem": ExpectedFailure(
-        stages=("run",),
-        reason=(
-            "the reference model deliberately has overlapping same-source "
-            "transitions; use the deterministic sibling for Quake execution"
-        ),
-    ),
     "sm-examples/part-zero-exhibit::sys": ExpectedFailure(
         stages=("build", "run"),
         reason="rejection fixture: the part declares no exhibited state",
