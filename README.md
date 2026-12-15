@@ -25,13 +25,11 @@ boundaries of what this backend supports.
 
 ## Prerequisites
 
-The core parses SysML v2 with
-[Syside Automator](https://docs.sensmetry.com/automator/index.html), which
-requires a license key. Create a `.env` file in the project root:
-
-```
-SYSIDE_LICENSE_KEY=your-key-here
-```
+Compiling or directly running SysML requires a
+[Syside Automator](https://docs.sensmetry.com/automator/index.html) license.
+Set `SYSIDE_LICENSE_KEY` in your environment for those commands.
+Running previously generated artifacts with `quake-run` needs no license.
+The same Quake installation provides both commands.
 
 ## Installation
 
@@ -49,18 +47,39 @@ Installed beside the core, the backend registers itself on the shared CLI.
 Model arguments take either a path or a bundled corpus name:
 
 ```bash
-uv run sysmlc quake build sm-examples/sm01-helloworld -o out/
+uv run sysmlc quake build sm-examples/sm01-helloworld -e SM01::Machine -o out/
 ```
 
 Two output formats are available, and both are written unless `-f` selects
 one:
 
-| Format     | Contents                          |
-| ---------- | --------------------------------- |
-| `yaml`     | YAML-serialized sismic statechart |
-| `plantuml` | PlantUML statechart diagram       |
+| Format     | Contents                     |
+| ---------- | ---------------------------- |
+| `yaml`     | Sismic chart or Quake system |
+| `plantuml` | PlantUML statechart diagram  |
 
-Execute a model to quiescence without writing artifacts:
+Run the generated statechart, or build and run a connected system:
+
+```bash
+uv run quake-run out/Machine.yaml
+uv run sysmlc quake build sm-examples/part01-two-parts -e Part01::pingSystem -o out/
+uv run quake-run out/pingSystem.yaml
+```
+
+A single machine uses Sismic YAML. A connected system uses one Quake YAML file
+containing the ordered instances, their statecharts and all signal routes.
+Rebuild older systems that used `routing.json` into a fresh output directory.
+Running an old instance file alone cannot reproduce its interactions.
+
+Keep generated types and external Python files next to the executable YAML.
+Use a fresh command for each run so different artifacts can use the same
+Python module names. **Only run trusted artifacts.** Statecharts and their
+support files can execute Python code.
+
+Both `quake-run` and `sysmlc quake run` support `--until` (inclusive logical time in seconds) and
+`--max-steps` (default 1000). Reaching the step cap returns a nonzero exit code.
+
+Execute a SysML model directly without writing artifacts:
 
 ```bash
 uv run sysmlc quake run sm-examples/sm01-helloworld -e SM01::Machine
@@ -101,13 +120,14 @@ corpora through the CLI and reports a per-model verdict.
 ```
 sysmlc_quake/
 ├── backend.py       # QuakeBackend: the sysmlc plugin entry point
+├── cli.py           # quake-run command for generated YAML
 ├── artifacts.py     # statecharts plus generated Python companion modules
 ├── builder.py       # SismicBuilder: neutral facts -> Statechart
 ├── codegen.py       # SismicCodeGen: expressions -> Python source
 ├── parts.py         # multi-machine part systems
 ├── coordinator.py   # shared-clock interpreter orchestration
 ├── runner.py        # execution to quiescence
-└── serialize.py     # YAML and PlantUML output
+└── serialize.py     # YAML loading and writing, PlantUML output
 ```
 
 ## Development

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING
 
 import pytest
+from ruamel.yaml import YAML
 from sysmlc.backends import OutputOptions, discover_backends
 from sysmlc.errors import SerializationError
 from sysmlc.sysml.loading import load_model
@@ -96,7 +96,7 @@ def test_write_single_format_with_basename_override(
     assert not (tmp_path / "custom.puml").exists()
 
 
-def test_write_part_system_emits_manifest_and_instance_statecharts(
+def test_write_part_system_embeds_routes_and_instance_statecharts(
     backend: QuakeBackend, tmp_path: Path
 ) -> None:
     artifact = backend.build_part(load_model(PART01_DIR), "Part01::pingSystem")
@@ -109,14 +109,15 @@ def test_write_part_system_emits_manifest_and_instance_statecharts(
         ),
     )
 
-    relative = sorted(path.relative_to(tmp_path).as_posix() for path in written)
-    assert relative == [
-        "pingSystem/plant.yaml",
-        "pingSystem/routing.json",
-        "pingSystem/tb.yaml",
+    assert written == [tmp_path / "pingSystem.yaml"]
+    assert list(tmp_path.iterdir()) == written
+    manifest = YAML(typ="safe").load(written[0])["quake_system"]
+    assert manifest["version"] == 1
+    assert [i["name"] for i in manifest["instances"]] == ["plant", "tb"]
+    assert [i["statechart"]["name"] for i in manifest["instances"]] == [
+        "PlantBehavior",
+        "TesterBehavior",
     ]
-    manifest_path = tmp_path / "pingSystem" / "routing.json"
-    manifest = json.loads(manifest_path.read_text())
     assert manifest["name"] == "pingSystem"
     assert {
         (
@@ -130,7 +131,15 @@ def test_write_part_system_emits_manifest_and_instance_statecharts(
         ("tb", "commPort", "Ping", "plant"),
         ("plant", "commPort", "Pong", "tb"),
     }
-    assert "statechart:" in (tmp_path / "pingSystem" / "plant.yaml").read_text()
+
+    paths = backend.write(
+        artifact, OutputOptions(output_dir=tmp_path, basename="custom")
+    )
+    assert set(paths) == {
+        tmp_path / "custom.yaml",
+        tmp_path / "custom" / "plant.puml",
+        tmp_path / "custom" / "tb.puml",
+    }
 
 
 def test_summary_reports_counts(

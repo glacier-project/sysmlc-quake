@@ -28,6 +28,19 @@ from sysmlc.semantics.statemachine.interface import (
 )
 from sysmlc.sysml.queries import feature_value, structured_fields
 
+from sysmlc_quake.runtime_metadata import (
+    PAYLOAD_DATA_KEY as PAYLOAD_DATA_KEY,
+)
+from sysmlc_quake.runtime_metadata import (
+    ROUTER_CONTEXT_KEY as ROUTER_CONTEXT_KEY,
+)
+from sysmlc_quake.runtime_metadata import (
+    TICK_METADATA_KEY as TICK_METADATA_KEY,
+)
+from sysmlc_quake.runtime_metadata import (
+    VIA_DATA_KEY as VIA_DATA_KEY,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
@@ -83,29 +96,6 @@ def math_import_lines() -> list[str]:
     aliases = ", ".join(f"{name} as _{name}" for name in names)
     return [f"from math import {aliases}"]
 
-
-# The reserved runtime names shared across quake modules. Names with a
-# single owner stay with that owner (the builder's `_tick_*`/`_n_*`/
-# `_w_*`/`_d_*` families, the `_`-aliased math imports above).
-
-# Context name of the injected part-system router: render_send emits
-# calls to it, the coordinator binds one per interpreter.
-ROUTER_CONTEXT_KEY = "_sysmlc_route"
-
-# Kwarg on a time trigger's reminder event carrying the (source state,
-# counter variable) pair its guard checks: the builder emits it, the
-# coordinator reads it to purge stale reminders.
-TICK_METADATA_KEY = "_sysmlc_tick"
-
-# Kwarg the part-system router stamps on every delivered event: the simple
-# name of the receiving port. An accepter with ``via <port>`` guards on it;
-# an event without the stamp (queued outside a part system) matches any port.
-VIA_DATA_KEY = "_sysmlc_via"
-
-# Sismic event-data key carrying a data-bearing signal's generated payload
-# object. Modeled fields live on that object, never beside Sismic's own
-# ``name``/``data``/``delay`` event attributes.
-PAYLOAD_DATA_KEY = "_sysmlc_payload"
 
 # Preamble function an accepter's payload binding renders through: it
 # returns the event's payload object, or, for a low-level event queued

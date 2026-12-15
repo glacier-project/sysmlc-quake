@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from sismic.model import Event
 
-from sysmlc_quake.codegen import PAYLOAD_DATA_KEY
+from sysmlc_quake.runtime_metadata import PAYLOAD_DATA_KEY
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
